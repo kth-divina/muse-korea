@@ -34,9 +34,8 @@ if want kr; then
   [ -n "$SELF" ] && [ -f "$SELF" ] && HERE="$(cd "$(dirname "$SELF")" && pwd)"
   if [ -n "$HERE" ] && grep -q '^name = "muse-korea"' "$HERE/pyproject.toml" 2>/dev/null; then
     SOURCE="$HERE"                                   # 받아 둔 저장소에서 실행한 경우
-  elif command -v git >/dev/null 2>&1; then
-    SOURCE="git+https://github.com/$REPO@$REF"
   else
+    # 저장소가 SHA-256 형식이라 uv의 git+https 설치가 되지 않는다. 압축 파일로 받는다 (git 불필요).
     SOURCE="https://github.com/$REPO/archive/refs/heads/$REF.tar.gz"
   fi
   uv tool install --force --python 3.12 "$SOURCE" >/dev/null 2>&1 \

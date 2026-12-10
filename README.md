@@ -85,7 +85,7 @@ Claude Code와 Codex CLI는 이미 깔려 있으면 건드리지 않습니다.
 | 하고 싶은 것 | 방법 |
 | --- | --- |
 | 일부만 설치 | `bash` 앞에 `MUSE_KOREA_COMPONENTS=kr` (`kr`, `claude`, `codex` 중에서 고름) |
-| Windows | `uv tool install git+https://github.com/oswarld/muse-korea` (`muse-kr`만 설치됨) |
+| Windows | `uv tool install https://github.com/oswarld/muse-korea/archive/refs/heads/main.tar.gz` (`muse-kr`만 설치됨) |
 | 설치 확인 | `muse-kr doctor`의 `problems`가 `[]`이면 준비 끝 |
 
 ### 필요한 것
