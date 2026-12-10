@@ -291,8 +291,21 @@ def doctor() -> dict:
         "codex": shutil.which("codex"),
     }
     problems = []
-    if not binary:
+    # 찾기만 하고 끝내면 "검사는 통과했는데 실제로는 안 뜨는" 일이 생긴다. 드라이버와 브라우저를 직접 띄워 본다.
+    failure = browser.driver_error()
+    if failure:
+        hint = " (`apt-get install -y libatomic1`)" if "libatomic" in failure else ""
+        report["browser_launch"] = "failed"
+        problems.append(f"Playwright 드라이버가 실행되지 않음: {failure}{hint}")
+    elif not binary:
         problems.append("브라우저 없음: `muse-kr setup`")
+    else:
+        failure, note = browser.check()
+        report["browser_launch"] = "failed" if failure else "ok"
+        if note:
+            report["browser_note"] = note
+        if failure:
+            problems.append(f"브라우저가 뜨지 않음: {failure}")
     if sys.platform.startswith("linux"):
         report["display"] = os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
         report["xvfb"] = shutil.which("Xvfb")

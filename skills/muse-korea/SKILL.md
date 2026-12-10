@@ -101,4 +101,7 @@ muse-kr keepalive --install    # 20분마다 자동 실행 (crontab). --uninstal
 | 네이버 "네트워크 환경이 불안정합니다", 쿠팡 "Access Denied" | 헤드리스로 실행 중이다. `muse-kr doctor`를 보고 Xvfb를 설치한 뒤 `muse-kr browser stop` 후 다시 시도 |
 | 화면 캡처의 한글이 네모로 나옴 | `apt-get install -y fonts-noto-cjk` |
 | `qr` 이벤트 없이 `screen`만 옴 | 사이트 화면이 바뀌었을 수 있다. `screen_png`를 확인하고 사용자에게 알린다 |
+| "브라우저가 바로 종료됐습니다" | 오류 문장에 이유가 함께 나온다. 그 이유와 `muse-kr doctor` 결과를 사용자에게 그대로 전한다. 짐작으로 원인을 말하지 않는다 |
+| `info`: "`--no-sandbox`로 띄웠습니다" | 권한이 제한된 컨테이너라 Chromium 샌드박스 없이 띄웠다는 알림이다. 그대로 진행해도 되고, 사용자에게 한 번 알린다 |
+| 이미 떠 있는 VM 브라우저를 쓰고 싶음 | 그 브라우저의 디버깅 주소를 `MUSE_KR_CDP_URL=http://127.0.0.1:<포트>`로 지정한다 |
 | 브라우저가 이상함 | `muse-kr browser stop` 후 명령을 다시 실행 (세션 쿠키는 자동 복원) |

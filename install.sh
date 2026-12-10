@@ -53,6 +53,8 @@ if want kr; then
     fi
     PKGS=""
     command -v Xvfb >/dev/null 2>&1 || PKGS="$PKGS xvfb"
+    # Playwright 드라이버(node)는 arm64 리눅스에서 libatomic 이 없으면 실행되지 않는다.
+    { ldconfig -p 2>/dev/null | grep -q 'libatomic\.so\.1'; } || PKGS="$PKGS libatomic1"
     { command -v fc-list >/dev/null 2>&1 && [ -n "$(fc-list :lang=ko 2>/dev/null)" ]; } || PKGS="$PKGS fonts-noto-cjk fontconfig"
     if [ -n "$PKGS" ]; then
       if [ "$SUDO" = "none" ]; then
