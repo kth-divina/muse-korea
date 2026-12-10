@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # muse-korea 설치 스크립트 (macOS, Linux, WSL)
-#   kr     : muse-kr     - 한국 서비스 QR 로그인, 로그인 세션 유지 (이 저장소)
-#   claude : Claude Code - Anthropic 공식 설치 스크립트 (https://claude.ai/install.sh)
-#   codex  : Codex CLI   - OpenAI 공식 설치 스크립트 (https://chatgpt.com/codex/install.sh)
+#   kr     : muse-kr     - 한국 서비스 QR 로그인, 로그인 세션 유지 (이 저장소). 기본으로 이것만 설치한다.
+#   claude : Claude Code - Anthropic 공식 설치 스크립트 (https://claude.ai/install.sh). 고른 경우에만.
+#   codex  : Codex CLI   - OpenAI 공식 설치 스크립트 (https://chatgpt.com/codex/install.sh). 고른 경우에만.
 #
-# 일부만 설치:  MUSE_KOREA_COMPONENTS=kr bash install.sh
+# 함께 설치:  MUSE_KOREA_COMPONENTS=kr,claude,codex bash install.sh
 # 다시 실행하면 muse-kr 은 최신으로 올리고, 이미 있는 Claude Code·Codex CLI 는 건드리지 않는다.
 set -euo pipefail
 
 REPO="${MUSE_KOREA_REPO:-oswarld/muse-korea}"
 REF="${MUSE_KOREA_REF:-main}"
-COMPONENTS="${MUSE_KOREA_COMPONENTS:-kr,claude,codex}"
+COMPONENTS="${MUSE_KOREA_COMPONENTS:-kr}"
 
 say() { printf '%s\n' "$*"; }
 fail() { say "설치 실패: $*" >&2; exit 1; }
@@ -72,6 +72,7 @@ if want kr; then
 fi
 
 # ---- Claude Code, Codex CLI ---------------------------------------------------
+# MUSE_KOREA_COMPONENTS 에 넣은 경우에만 설치한다.
 # 각 회사의 공식 설치 스크립트를 그대로 실행한다. 두 도구의 코드는 이 저장소에 없다.
 install_cli() {  # 표시 이름, 명령 이름, 설치 스크립트 주소, 실행할 셸
   local label="$1" bin="$2" url="$3" shell="$4" found

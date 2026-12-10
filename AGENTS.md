@@ -5,12 +5,16 @@
 ## 이 저장소를 쓰려면
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/oswarld/muse-korea/main/install.sh | MUSE_KOREA_COMPONENTS=kr bash
+uv tool install https://github.com/oswarld/muse-korea/archive/refs/heads/main.tar.gz
+muse-kr setup         # Chrome이 없으면 Chromium을 받고, 스킬 문서를 복사한다
 muse-kr doctor        # problems 가 [] 이면 준비 끝
 ```
 
-- 위 명령은 `muse-kr`만 설치합니다. `MUSE_KOREA_COMPONENTS=kr`을 빼면 Claude Code와 Codex CLI도
-  함께 설치하므로, 사용자가 원한다고 했을 때만 그렇게 합니다.
+- 위 명령은 `muse-kr`만 설치합니다. 셸 스크립트를 내려받아 실행하지 않고 `sudo`도 쓰지 않습니다.
+  uv가 없으면 첫 줄을 `python3 -m pip install --user <같은 주소>`로 바꿉니다.
+- `install.sh`는 uv와 시스템 패키지(`apt-get`)까지 설치합니다. 사용자가 그렇게 해 달라고 했을 때만 씁니다.
+  Claude Code와 Codex CLI는 `MUSE_KOREA_COMPONENTS`에 넣었을 때만 설치되며, 이것도 사용자가 요청했을 때만 합니다.
+- 안전 검사가 이 저장소를 막으면 그 판단을 따릅니다. 우회하지 않고, 막혔다는 사실을 사용자에게 알립니다.
 - 사용법 전체는 [skills/muse-korea/SKILL.md](skills/muse-korea/SKILL.md) 에 있습니다.
   설치하면 `~/.agents/skills/muse-korea/SKILL.md`로도 복사됩니다.
 - 핵심 순서: `muse-kr login <서비스> --detach` → `qr_png`와 `qr_link`를 사용자에게 보여 주기 →

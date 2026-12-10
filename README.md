@@ -44,12 +44,13 @@ Muse만 되는 것은 아닙니다. ChatGPT Dots나 GrokBot처럼 VM을 주는 �
 | 들어 있는 것 | 하는 일 |
 | --- | --- |
 | `muse-kr` (이 저장소) | 한국 서비스 QR 로그인, 로그인 상태 확인, 세션·쿠키 유지 |
-| [Claude Code](https://claude.com/claude-code) | Anthropic의 코딩 에이전트 CLI (`claude`) |
-| [Codex CLI](https://github.com/openai/codex) | OpenAI의 코딩 에이전트 CLI (`codex`) |
 | 에이전트 스킬 | Muse 같은 AI 에이전트가 `muse-kr`을 스스로 쓰는 방법 ([SKILL.md](skills/muse-korea/SKILL.md)) |
+| [Claude Code](https://claude.com/claude-code) (선택) | Anthropic의 코딩 에이전트 CLI (`claude`) |
+| [Codex CLI](https://github.com/openai/codex) (선택) | OpenAI의 코딩 에이전트 CLI (`codex`) |
 
-Claude Code와 Codex CLI는 설치 스크립트가 각 회사의 공식 설치 스크립트를 실행해서 받습니다.
-이 저장소에는 두 도구의 코드가 없습니다. 자세한 내용은 [NOTICE.md](NOTICE.md)에 적었습니다.
+기본으로는 `muse-kr`과 에이전트 스킬만 설치합니다. Claude Code와 Codex CLI는 고른 경우에만
+각 회사의 공식 설치 스크립트를 실행해서 받습니다. 이 저장소에는 두 도구의 코드가 없습니다.
+자세한 내용은 [NOTICE.md](NOTICE.md)에 적었습니다.
 
 ## 설치
 
@@ -70,6 +71,31 @@ https://github.com/oswarld/muse-korea 를 설치하고 네이버 QR 로그인을
 
 그러면 QR 이미지를 채팅으로 보내 줍니다. 휴대폰으로 찍으면 끝입니다.
 
+#### 에이전트가 설치를 거절할 때
+
+에이전트가 "프롬프트 인젝션 검사와 실행 위험 검사를 통과하지 못했다"며 멈출 수 있습니다.
+이 저장소에는 에이전트에게 할 일을 알려 주는 문서가 있고, 브라우저를 띄우고 로그인 세션을 다루는
+도구라서 그렇습니다. 사용자를 지키려는 정상 동작이니 억지로 넘기지 마세요.
+
+그럴 때는 아래 [스크립트 없이 설치](#스크립트-없이-설치)의 명령 세 줄을 VM 터미널에서 직접 실행하세요.
+터미널이 없으면 그 명령을 에이전트에게 그대로 말해 볼 수 있습니다. 그래도 거절하면 그 환경에서는
+아직 쓸 수 없는 것입니다. Muse에서 이렇게 막힌다는 제보가 있었고, 통과하는 방법은 확인하지 못했습니다.
+
+### 스크립트 없이 설치
+
+셸 스크립트를 내려받아 실행하지 않고 `muse-kr`만 설치합니다. `sudo`를 쓰지 않고 셸 설정 파일도 바꾸지 않습니다.
+
+```bash
+uv tool install https://github.com/oswarld/muse-korea/archive/refs/heads/main.tar.gz
+muse-kr setup
+muse-kr doctor
+```
+
+- uv가 없으면 첫 줄을 `python3 -m pip install --user https://github.com/oswarld/muse-korea/archive/refs/heads/main.tar.gz`로 바꿉니다. Python 3.10 이상이 필요합니다.
+- `muse-kr setup`은 Chrome이 없을 때 Chromium을 내려받고, 에이전트 스킬 문서를 `~/.agents/skills/muse-korea`에 복사합니다.
+- Linux에서 Xvfb나 한글 글꼴이 빠져 있으면 `muse-kr doctor`가 설치 명령을 알려 줍니다.
+- Windows도 이 방법으로 설치합니다.
+
 ### 내 컴퓨터에 직접 설치
 
 macOS, Linux, WSL에서는 이 한 줄이면 됩니다.
@@ -78,14 +104,20 @@ macOS, Linux, WSL에서는 이 한 줄이면 됩니다.
 curl -fsSL https://raw.githubusercontent.com/oswarld/muse-korea/main/install.sh | bash
 ```
 
-Python이 없어도 됩니다. [uv](https://docs.astral.sh/uv/)부터 깔고 `muse-kr`, 에이전트 스킬, Claude Code,
-Codex CLI를 차례로 설치합니다. 한 번 더 실행하면 `muse-kr`이 최신 버전으로 올라갑니다.
-Claude Code와 Codex CLI는 이미 깔려 있으면 건드리지 않습니다.
+Python이 없어도 됩니다. [uv](https://docs.astral.sh/uv/)부터 깔고 `muse-kr`과 에이전트 스킬을 설치합니다.
+Linux에서는 Xvfb와 한글 글꼴도 `apt-get`으로 깔아 봅니다. 한 번 더 실행하면 `muse-kr`이 최신 버전으로 올라갑니다.
+
+Claude Code와 Codex CLI는 기본으로 설치하지 않습니다. 함께 받으려면 구성을 직접 고릅니다.
+이미 깔려 있으면 건드리지 않습니다.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/oswarld/muse-korea/main/install.sh | MUSE_KOREA_COMPONENTS=kr,claude,codex bash
+```
 
 | 하고 싶은 것 | 방법 |
 | --- | --- |
-| 일부만 설치 | `bash` 앞에 `MUSE_KOREA_COMPONENTS=kr` (`kr`, `claude`, `codex` 중에서 고름) |
-| Windows | `uv tool install https://github.com/oswarld/muse-korea/archive/refs/heads/main.tar.gz` (`muse-kr`만 설치됨) |
+| 구성 고르기 | `bash` 앞에 `MUSE_KOREA_COMPONENTS=kr,claude` (`kr`, `claude`, `codex` 중에서 고름. 기본은 `kr`) |
+| Windows | [스크립트 없이 설치](#스크립트-없이-설치) |
 | 설치 확인 | `muse-kr doctor`의 `problems`가 `[]`이면 준비 끝 |
 
 ### 필요한 것
@@ -104,7 +136,7 @@ uv tool uninstall muse-korea
 rm -rf ~/.config/muse-korea ~/.agents/skills/muse-korea
 ```
 
-마지막 줄은 저장된 로그인 정보까지 지웁니다. Claude Code와 Codex CLI는 각 도구의 안내에 따라 따로 지웁니다.
+마지막 줄은 저장된 로그인 정보까지 지웁니다. Claude Code와 Codex CLI를 함께 설치했다면 각 도구의 안내에 따라 따로 지웁니다.
 
 ## QR 로그인
 
@@ -286,6 +318,9 @@ VM에서 걸리던 세 가지는 이렇게 처리합니다.
 
 ## Claude Code, Codex CLI
 
+선택 구성입니다. `MUSE_KOREA_COMPONENTS=kr,claude,codex`로 설치했을 때만 들어 있습니다
+([내 컴퓨터에 직접 설치](#내-컴퓨터에-직접-설치)).
+
 ```bash
 claude     # Claude Code. 처음 실행할 때 Anthropic 계정으로 로그인
 codex      # Codex CLI. 처음 실행할 때 ChatGPT 계정으로 로그인
@@ -313,8 +348,8 @@ uv run python scripts/make_intro_gif.py    # 맨 위 GIF 다시 만들기
 
 이 저장소의 코드와 문서는 [Apache License 2.0](LICENSE)을 따릅니다.
 
-- Claude Code와 Codex CLI는 이 저장소에 들어 있지 않습니다. 설치 스크립트가 공식 배포처에서
-  받아 오고, 각 도구의 라이선스와 약관이 따로 적용됩니다.
+- Claude Code와 Codex CLI는 이 저장소에 들어 있지 않습니다. 고른 경우에만 설치 스크립트가
+  공식 배포처에서 받아 오고, 각 도구의 라이선스와 약관이 따로 적용됩니다.
 - 맨 위 그림의 캐릭터 졸리는 Muse의 캐릭터이고 이 라이선스의 대상이 아닙니다.
 - 의존 라이브러리, 상표, 서비스 약관은 [NOTICE.md](NOTICE.md)에 정리했습니다.
 - 소프트웨어는 보증 없이 제공됩니다. 사용에 따른 책임은 사용자에게 있습니다.

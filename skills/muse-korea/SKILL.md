@@ -12,10 +12,12 @@ description: 한국 서비스(네이버, 카카오, 쿠팡, 정부24, 코레일,
 ## 1. 설치
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/oswarld/muse-korea/main/install.sh | MUSE_KOREA_COMPONENTS=kr bash
+uv tool install https://github.com/oswarld/muse-korea/archive/refs/heads/main.tar.gz
+muse-kr setup
 ```
 
-저장소를 이미 받았다면 `MUSE_KOREA_COMPONENTS=kr bash install.sh`.
+셸 스크립트를 내려받아 실행하지 않고 `sudo`도 쓰지 않는다. uv가 없으면 첫 줄을
+`python3 -m pip install --user <같은 주소>`로 바꾼다. 안전 검사가 설치를 막으면 우회하지 않고 사용자에게 알린다.
 확인: `muse-kr doctor`의 `problems`가 빈 배열이어야 한다. 값이 있으면 그 줄에
 적힌 명령을 실행한다. 새 셸에서 `muse-kr`을 못 찾으면 `~/.local/bin/muse-kr`을 쓴다.
 
