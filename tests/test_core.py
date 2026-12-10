@@ -79,6 +79,15 @@ def test_signature_ignores_countdown():
     assert qr.signature("남은 시간04:58 4 분, 58 초") == qr.signature("남은 시간03:10 3 분, 10 초")
 
 
+def test_qr_link_only_for_https():
+    assert qr.link("https://nid.naver.com/nidlogin.qrcode?mode=qrcode&qrcodesession=abc") .startswith("https://nid.naver.com/")
+    assert qr.link("  https://daangn.com/kr/link/x?token=1\n") == "https://daangn.com/kr/link/x?token=1"
+    assert qr.link("http://example.com/x") == ""      # 암호화되지 않은 주소는 링크로 내보내지 않는다
+    assert qr.link("WIFI:S:home;T:WPA;P:pw;;") == ""
+    assert qr.link("https://a.example/x 그리고 다른 글자") == ""
+    assert qr.link("") == ""
+
+
 def test_numbers_and_remaining():
     naver = ["QR 코드를 촬영하고 로그인 하세요", "QR Code", "87", "남은 시간", "02:55"]
     assert qr.numbers(naver) == ["87"]

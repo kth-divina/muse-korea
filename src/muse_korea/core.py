@@ -76,7 +76,9 @@ class Emitter:
         self.events.append(record)
         line = json.dumps(record, ensure_ascii=False)
         if self.log is not None:
-            with open(self.log, "a", encoding="utf-8") as fh:
+            # 로그인 확인용 주소가 들어가므로 본인만 읽게 만든다.
+            fd = os.open(self.log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as fh:
                 fh.write(line + "\n")
         if self.as_json:
             print(line, file=self.sink, flush=True)
@@ -95,6 +97,8 @@ def _human(r: dict) -> str:
         if r.get("ascii"):
             lines.append(r["ascii"])
         lines.append(f"  QR 이미지: {r.get('qr_png')}")
+        if r.get("qr_link"):
+            lines.append(f"  이 휴대폰에서 보고 있다면 QR을 찍는 대신 이 주소를 여세요: {r['qr_link']}")
         if r.get("numbers"):
             lines.append(f"  화면에 표시된 숫자: {', '.join(r['numbers'])} (앱에서 같은 숫자를 선택)")
         if r.get("remaining"):

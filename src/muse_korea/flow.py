@@ -233,8 +233,8 @@ def login(context, service: Service, emit, timeout: float = 180, out: Path | Non
                 last_payload, count, qr_seen_at = found[0], count + 1, time.time()
                 write_private(qr_png, qr.crop_qr(png, found[1]))
                 write_private(screen_png, png)
-                emit("qr", n=count, qr_png=str(qr_png), screen_png=str(screen_png), app=service.app,
-                     ascii=None if emit.as_json else qr.ascii_qr(found[0]), **hints, **base)
+                emit("qr", n=count, qr_png=str(qr_png), qr_link=qr.link(found[0]), screen_png=str(screen_png),
+                     app=service.app, ascii=None if emit.as_json else qr.ascii_qr(found[0]), **hints, **base)
                 last_sig, last_screen_at = sig, time.time()
             elif found:
                 qr_seen_at = time.time()

@@ -47,6 +47,16 @@ def crop_qr(png: bytes, box, min_size: int = 480) -> bytes:
     return out.getvalue()
 
 
+def link(text: str) -> str:
+    """QR에 담긴 내용이 https 주소면 그 주소를 돌려준다.
+
+    휴대폰 하나로 채팅 중인 사용자는 자기 화면의 QR을 찍을 수 없다.
+    그럴 때는 QR을 찍는 대신 이 주소를 눌러서 연다. 찍었을 때 열리는 것과 같은 주소다.
+    """
+    text = (text or "").strip()
+    return text if re.fullmatch(r"https://\S+", text) else ""
+
+
 def ascii_qr(text: str) -> str:
     """터미널에 바로 찍을 수 있는 QR."""
     import qrcode

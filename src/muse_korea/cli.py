@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from . import __version__, browser, cron, flow, services, skill
-from .core import Emitter, home, read_json, subdir
+from .core import Emitter, home, read_json, subdir, write_private
 
 TERMINAL = {"logged_in", "already_logged_in", "timeout", "error"}
 
@@ -113,7 +113,7 @@ def cmd_login(args) -> int:
 
     if args.detach:
         log = _events_file(service.name)
-        log.write_text("")
+        write_private(log, "")  # QR 링크가 기록되므로 본인만 읽게 한다
         (subdir("run") / f"{service.name}.cursor").write_text(json.dumps({"n": 0}))
         command = [sys.executable, "-m", "muse_korea", "login", service.name, "--worker", "--timeout", str(args.timeout)]
         for flag, value in (("--url", args.url), ("--out", args.out)):
