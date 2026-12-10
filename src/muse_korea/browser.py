@@ -1,0 +1,255 @@
+"""전용 프로필의 Chrome을 백그라운드로 띄워 두고 CDP로 붙는다.
+
+브라우저를 계속 켜 두기 때문에 세션 쿠키가 유지되고, 다른 도구도 같은 포트로 붙을 수 있다.
+MUSE_KR_CDP_URL 을 주면 새로 띄우지 않고 이미 실행 중인 브라우저(예: VM의 브라우저)에 붙는다.
+지문 위조·탐지 우회는 하지 않는다. 일반 Chrome을 그대로 쓴다.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+from contextlib import contextmanager
+from pathlib import Path
+
+from .core import home, read_json, subdir, write_json
+
+DEFAULT_PORT = 9344
+MAC = [
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+]
+LINUX = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "brave-browser"]
+WINDOWS = [
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+]
+
+
+class BrowserError(RuntimeError):
+    pass
+
+
+def info_path() -> Path:
+    return home() / "browser.json"
+
+
+def external_endpoint() -> str:
+    return os.environ.get("MUSE_KR_CDP_URL", "").strip()
+
+
+def find_browser() -> str | None:
+    """시스템 Chrome 계열을 먼저 찾고, 없으면 Playwright가 내려받은 Chromium을 쓴다."""
+    forced = os.environ.get("MUSE_KR_BROWSER")
+    if forced:
+        return forced if os.path.exists(forced) else shutil.which(forced)
+    if sys.platform == "darwin":
+        found = next((p for p in MAC if os.path.exists(p)), None)
+    elif sys.platform.startswith("win"):
+        found = next((p for p in WINDOWS if os.path.exists(p)), None)
+    else:
+        found = next((shutil.which(n) for n in LINUX if shutil.which(n)), None)
+    return found or bundled_chromium()
+
+
+def bundled_chromium() -> str | None:
+    try:
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as pw:
+            path = pw.chromium.executable_path
+        return path if path and os.path.exists(path) else None
+    except Exception:
+        return None
+
+
+def alive(port: int) -> bool:
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=1.5) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def _free_port(preferred: int) -> int:
+    for port in (preferred, 0):
+        with socket.socket() as sock:
+            try:
+                sock.bind(("127.0.0.1", port))
+                return sock.getsockname()[1]
+            except OSError:
+                continue
+    raise BrowserError("빈 포트를 찾지 못했습니다")
+
+
+def _has_display() -> bool:
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def _start_xvfb(env: dict) -> int | None:
+    """화면이 없는 리눅스(VM)에서 가상 화면을 띄운다. 헤드리스 브라우저는 네이버·쿠팡이 막는다."""
+    if not shutil.which("Xvfb"):
+        return None
+    for number in range(99, 110):
+        if os.path.exists(f"/tmp/.X11-unix/X{number}"):
+            continue
+        proc = subprocess.Popen(
+            ["Xvfb", f":{number}", "-screen", "0", "1280x900x24", "-nolisten", "tcp"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+        )
+        time.sleep(0.6)
+        if proc.poll() is None:
+            env["DISPLAY"] = f":{number}"
+            return proc.pid
+    return None
+
+
+def launch_args(binary: str, profile: Path, port: int, headless: bool) -> list[str]:
+    args = [
+        binary,
+        f"--user-data-dir={profile}",
+        f"--remote-debugging-port={port}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--lang=ko-KR",
+        "--window-size=1280,900",
+        "--disable-session-crashed-bubble",
+        "--hide-crash-restore-bubble",
+    ]
+    if sys.platform == "darwin":
+        args.append("--use-mock-keychain")  # 키체인 허용 창이 뜨지 않게 한다
+    elif sys.platform.startswith("linux"):
+        args.append("--password-store=basic")  # 키링이 없는 VM에서도 쿠키를 저장한다
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            args.append("--no-sandbox")  # root로 도는 컨테이너에서는 Chrome이 이 옵션을 요구한다
+    if headless:
+        args.append("--headless=new")
+    args.append("about:blank")
+    return args
+
+
+def start(headless: bool | None = None) -> dict:
+    """브라우저가 없으면 띄우고, 접속 정보를 돌려준다."""
+    if external_endpoint():
+        return {"endpoint": external_endpoint(), "external": True, "started": False}
+    info = read_json(info_path(), {})
+    if info.get("port") and alive(info["port"]):
+        return {**info, "started": False}
+
+    binary = find_browser()
+    if not binary:
+        raise BrowserError("Chrome/Chromium을 찾지 못했습니다. `muse-kr setup` 을 먼저 실행하세요.")
+    if headless is None:
+        headless = os.environ.get("MUSE_KR_HEADLESS") == "1"
+    env = dict(os.environ)
+    xvfb_pid = None
+    warning = ""
+    if sys.platform.startswith("linux") and not headless and not _has_display():
+        xvfb_pid = _start_xvfb(env)
+        if xvfb_pid is None:
+            headless = True
+            warning = "화면(DISPLAY)도 Xvfb도 없어 헤드리스로 실행합니다. 네이버·쿠팡은 헤드리스를 차단합니다. `apt-get install -y xvfb` 후 `muse-kr browser stop` 하고 다시 시도하세요."
+
+    port = _free_port(int(os.environ.get("MUSE_KR_PORT") or DEFAULT_PORT))
+    profile = subdir("profile")
+    log = open(home() / "browser.log", "ab")
+    proc = subprocess.Popen(
+        launch_args(binary, profile, port, headless),
+        stdout=log, stderr=log, stdin=subprocess.DEVNULL, env=env, start_new_session=True,
+    )
+    deadline = time.time() + 30
+    while time.time() < deadline and not alive(port):
+        if proc.poll() is not None:
+            raise BrowserError(f"브라우저가 바로 종료됐습니다. {home() / 'browser.log'} 를 확인하세요.")
+        time.sleep(0.25)
+    if not alive(port):
+        raise BrowserError("브라우저 디버깅 포트가 열리지 않았습니다.")
+    info = {
+        "endpoint": f"http://127.0.0.1:{port}", "port": port, "pid": proc.pid, "xvfb_pid": xvfb_pid,
+        "binary": binary, "headless": bool(headless), "profile": str(profile),
+    }
+    write_json(info_path(), info)
+    return {**info, "started": True, "warning": warning}
+
+
+def stop() -> bool:
+    """우리가 띄운 브라우저만 끈다. 외부 브라우저(MUSE_KR_CDP_URL)는 건드리지 않는다."""
+    info = read_json(info_path(), {})
+    stopped = False
+    for key in ("pid", "xvfb_pid"):
+        pid = info.get(key)
+        if not pid:
+            continue
+        try:
+            os.kill(pid, signal.SIGTERM)
+            stopped = True
+        except (OSError, ProcessLookupError):
+            pass
+    try:
+        info_path().unlink()
+    except OSError:
+        pass
+    return stopped
+
+
+def status() -> dict:
+    if external_endpoint():
+        return {"external": True, "endpoint": external_endpoint()}
+    info = read_json(info_path(), {})
+    return {**info, "running": bool(info.get("port") and alive(info["port"]))}
+
+
+def ensure_tab(endpoint: str) -> None:
+    """탭이 하나도 없으면(macOS에서 창을 모두 닫은 경우) CDP 연결이 실패하므로 빈 탭을 연다."""
+    base = endpoint.rstrip("/")
+    try:
+        with urllib.request.urlopen(f"{base}/json/list", timeout=3) as resp:
+            targets = json.loads(resp.read().decode("utf-8"))
+        if any(t.get("type") == "page" for t in targets):
+            return
+        request = urllib.request.Request(f"{base}/json/new?about:blank", method="PUT")
+        urllib.request.urlopen(request, timeout=3).close()
+        time.sleep(0.3)
+    except Exception:
+        pass  # 연결 단계에서 구체적인 오류를 낸다
+
+
+@contextmanager
+def session(headless: bool | None = None):
+    """(context, 시작 정보) 를 넘긴다. 끝나도 브라우저는 계속 켜 둔다."""
+    from playwright.sync_api import sync_playwright
+
+    info = start(headless)
+    ensure_tab(info["endpoint"])
+    pw = sync_playwright().start()
+    try:
+        try:
+            browser = pw.chromium.connect_over_cdp(info["endpoint"])
+        except Exception as exc:
+            reason = str(exc).splitlines()[0][:200]
+            raise BrowserError(f"브라우저에 연결하지 못했습니다 ({info['endpoint']}): {reason}") from exc
+        if not browser.contexts:
+            raise BrowserError("브라우저에 기본 컨텍스트가 없습니다.")
+        yield browser.contexts[0], info
+    finally:
+        pw.stop()  # 연결만 끊는다
+
+
+def keep_one_tab(context, closing) -> None:
+    """리눅스 Chrome은 마지막 창이 닫히면 종료되므로 탭 하나는 남긴다."""
+    others = [p for p in context.pages if p is not closing and not p.is_closed()]
+    if not others:
+        context.new_page().goto("about:blank")
+
+
+def dump_info() -> str:
+    return json.dumps(status(), ensure_ascii=False)

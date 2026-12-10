@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+dist/
+build/
+*.egg-info/
+.DS_Store
+# 로그인 정보는 절대 커밋하지 않는다
+*cookies*.txt
+*cookies*.json
+state.json
+*-qr.png
+*-screen.png

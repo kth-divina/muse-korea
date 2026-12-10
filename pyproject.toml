@@ -1,0 +1,54 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "muse-korea"
+dynamic = ["version"]
+description = "Muse 한국팩: 한 줄 설치, 한국 서비스 QR 로그인(네이버·카카오·쿠팡·정부24·코레일·캐치테이블·당근)과 로그인 세션 유지"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE.md"]
+authors = [{ name = "oswarld" }]
+keywords = ["muse", "muse.ai", "korea", "naver", "kakao", "coupang", "qr-login", "agent-skill"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Natural Language :: Korean",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+]
+dependencies = [
+    "playwright>=1.49",
+    "pillow>=10",
+    "zxing-cpp>=2.2",
+    "qrcode>=7.4",
+]
+
+[project.urls]
+Homepage = "https://github.com/oswarld/muse-korea"
+Repository = "https://github.com/oswarld/muse-korea"
+Issues = "https://github.com/oswarld/muse-korea/issues"
+
+[project.scripts]
+muse-kr = "muse_korea.cli:main"
+
+[tool.hatch.version]
+path = "src/muse_korea/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/muse_korea"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"skills/muse-korea/SKILL.md" = "muse_korea/SKILL.md"
+
+[tool.hatch.build.targets.sdist]
+include = ["src/muse_korea", "skills", "tests", "README.md", "AGENTS.md", "LICENSE", "NOTICE.md", "install.sh"]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
