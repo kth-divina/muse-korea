@@ -220,9 +220,10 @@ def test_private_files_are_600(tmp_path):
 
 
 def test_crontab_merge_keeps_other_lines():
-    existing = "0 9 * * * /usr/bin/backup\n*/10 * * * * old keepalive # muse-korea-keepalive\n"
+    old_line = f"*/10 * * * * /usr/bin/muse-kr keepalive >> {cron.home() / 'keepalive.log'} 2>&1 {cron.TAG}"
+    existing = "0 9 * * * /usr/bin/backup\n" + old_line + "\n"
     entry = cron.line(20, "/bin/muse-kr")
-    assert entry.startswith("*/20 * * * * /bin/muse-kr keepalive >> ") and entry.endswith(cron.TAG)
+    assert entry.startswith("*/20 * * * * ") and " /bin/muse-kr keepalive >> " in entry and entry.endswith(cron.TAG)
     merged = cron.merge(existing, entry)
     assert merged.splitlines() == ["0 9 * * * /usr/bin/backup", entry]
     assert cron.merge(merged, None) == "0 9 * * * /usr/bin/backup\n"

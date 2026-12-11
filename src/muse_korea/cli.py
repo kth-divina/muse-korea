@@ -228,13 +228,13 @@ def _keepalive_once(args) -> int:
 
 def cmd_keepalive(args) -> int:
     if args.uninstall:
-        cron.apply(None)
-        print("세션 유지 예약을 해제했습니다.")
+        changed = cron.apply(None)
+        print("세션 유지 예약을 해제했습니다." if changed else "해제할 세션 유지 예약이 없습니다.")
         return 0
     if args.install:
         entry = cron.line(args.interval)
-        cron.apply(entry)
-        print(f"세션 유지를 예약했습니다:\n  {entry}")
+        changed = cron.apply(entry)
+        print(f"세션 유지를 예약했습니다:\n  {entry}" if changed else "같은 세션 유지 예약이 이미 등록되어 있습니다.")
         return 0
     if not args.loop:
         return _keepalive_once(args)
@@ -297,6 +297,12 @@ def _korean_font() -> bool | None:
 def doctor() -> dict:
     binary = browser.find_browser()
     running = browser.status()
+    problems = []
+    try:
+        keepalive_cron = cron.installed() or None
+    except cron.CronError as exc:
+        keepalive_cron = None
+        problems.append(str(exc))
     report = {
         "version": __version__,
         "home": str(home()),
@@ -304,7 +310,7 @@ def doctor() -> dict:
         "browser_running": running["running"],
         "cdp_url": running.get("endpoint"),
         "skill": str(skill.target()) if skill.target().exists() else None,
-        "keepalive_cron": cron.installed() or None,
+        "keepalive_cron": keepalive_cron,
         "session_vault": vault.status(),
         "legacy_plaintext_present": (home() / "state.json").is_file(),
         "claude": shutil.which("claude"),
@@ -317,7 +323,6 @@ def doctor() -> dict:
             "이 환경은 프록시를 거쳐 나갑니다. 나가는 IP가 바뀌거나 데이터센터 IP이면 서비스가 로그인을 풀거나 "
             "접속을 거부할 수 있습니다 (예: 네이버 로그인 풀림, 카카오 '네트워크 변경' 안내, 쿠팡 Access Denied). "
             "muse-kr 로는 해결할 수 없습니다.")
-    problems = []
     # 찾기만 하고 끝내면 "검사는 통과했는데 실제로는 안 뜨는" 일이 생긴다. 드라이버와 브라우저를 직접 띄워 본다.
     failure = browser.driver_error()
     if failure:
@@ -405,8 +410,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = add("keepalive", cmd_keepalive, "로그인해 둔 서비스를 방문해 세션을 연장한다")
     p.add_argument("--loop", action="store_true", help="계속 실행하며 주기적으로 반복")
     p.add_argument("--interval", type=int, default=20, help="주기(분), 기본 20")
-    p.add_argument("--install", action="store_true", help="crontab에 등록")
-    p.add_argument("--uninstall", action="store_true", help="crontab에서 해제")
+    cron_action = p.add_mutually_exclusive_group()
+    cron_action.add_argument("--install", action="store_true", help="crontab에 등록")
+    cron_action.add_argument("--uninstall", action="store_true", help="crontab에서 해제")
 
     add("vault-status", cmd_vault_status, "브라우저 없이 세션 보관함 상태 확인")
 
@@ -427,7 +433,7 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args) or 0
-    except browser.BrowserError as exc:
+    except (browser.BrowserError, cron.CronError) as exc:
         print(f"오류: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

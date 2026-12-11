@@ -51,8 +51,8 @@ muse-kr keepalive --install    # 20분마다 자동 실행 (crontab). --uninstal
 ```
 
 `keepalive`가 종료 코드 4를 내거나 결과에 `expired`가 있으면, 그 서비스는
-사용자에게 다시 QR 로그인을 부탁한다. crontab이 없으면
-`nohup muse-kr keepalive --loop >/dev/null 2>&1 &`를 쓴다.
+사용자에게 다시 QR 로그인을 부탁한다. 기존 예약을 읽지 못하거나 목록이 바뀌었다는 오류가
+나면 중단한다. 다른 방법으로 자동 실행을 새로 만들지 않는다.
 
 `unknown`에는 `reason`과 `hint`가 붙는다. `blocked`는 서비스가 접속을 거부했다는 뜻이고,
 `http_5xx`나 `error`는 일시적인 오류일 수 있다. `hint`를 사용자에게 그대로 전한다.
