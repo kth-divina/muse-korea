@@ -68,6 +68,10 @@ LOGIN_EVENTS = LOGIN_SUCCESS_EVENTS | {"qr", "screen", "timeout", "error", "pend
 LOGIN_MESSAGES = {
     "blocked": "서비스가 이 컴퓨터의 접속을 거부했습니다. 우회하거나 다시 시도하지 마세요.",
     "network_changed": "서비스가 접속 네트워크가 바뀐 것을 감지했습니다.",
+    "challenge": "추가 확인이나 보안 문자가 표시되어 자동 작업을 중단했습니다. 공식 로그인 화면에서 직접 확인하세요.",
+    "unexpected_origin": "허용된 공식 로그인 주소가 아니어서 중단했습니다.",
+    "unsafe_qr": "QR의 목적지를 확인하지 못했습니다. 이 QR을 스캔하지 말고 공식 로그인 화면에서 직접 진행하세요.",
+    "manual_login": "자동 확인 규칙이 없는 사이트입니다. 서비스의 공식 로그인 화면에서 직접 진행하세요.",
     "browser_note": "브라우저 환경 안내가 있습니다. 필요한 경우 doctor에서 확인하세요.",
     "browser_unsandboxed": "브라우저 격리가 꺼져 있습니다. 민감한 계정에는 사용하지 마세요.",
     "vault_unavailable": "키링을 사용할 수 없어 세션 백업을 복원하지 않습니다.",

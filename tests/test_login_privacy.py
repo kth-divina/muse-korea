@@ -2,6 +2,8 @@
 
 import io
 import json
+from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -36,17 +38,19 @@ def test_event_output_and_log_drop_screenshot_paths_qr_and_page_text(tmp_path):
 
 
 def test_qr_browser_capture_never_saved_as_a_file(tmp_path, monkeypatch):
-    service = services.BUILTIN[0]
+    service = replace(services.BUILTIN[0], qr_origins=["https://example.invalid"])
     context = type("Context", (), {})()
     page = type("Page", (), {})()
     page.url = service.login_url
     page.is_closed = lambda: False
     page.close = lambda: None
+    page.on = lambda *_: None
+    page.get_by_text = page.locator = lambda *_: SimpleNamespace(count=lambda: 0)
     page.screenshot = lambda **_: DUMMY_IMAGE
     page.inner_text = lambda *_args, **_kw: DUMMY_PAGE
     context.pages = []
     context.new_page = lambda: page
-    monkeypatch.setattr(flow, "_open", lambda *_: (page, 200))
+    monkeypatch.setattr(flow, "_open", lambda *_: page)
     monkeypatch.setattr(flow.qr, "find_qr", lambda _: (DUMMY_URL, (0, 0, 100, 100)))
     monkeypatch.setattr(flow.qr, "crop_qr", lambda *_: DUMMY_IMAGE)
     monkeypatch.setattr(flow, "keep_one_tab", lambda *_: None)

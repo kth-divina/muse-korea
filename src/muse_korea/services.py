@@ -29,6 +29,8 @@ class Service:
     app: str = ""  # 어떤 앱으로 스캔하는지
     note: str = ""
     qr: bool = True
+    login_origins: list[str] = field(default_factory=list)  # Explicit HTTPS OAuth partners.
+    qr_origins: list[str] = field(default_factory=list)  # Explicit HTTPS QR destinations in addition to the login origin.
 
     def on_login_page(self, url: str) -> bool:
         try:
@@ -104,6 +106,8 @@ BUILTIN = [
         refresh=["QR코드 새로고침"],
         check_url="https://www.korail.com/ticket/myticket/list",
         login_re=r"korail\.com/ticket/login|accounts\.kakao\.com|kauth\.kakao\.com",
+        login_origins=["https://accounts.kakao.com", "https://kauth.kakao.com"],
+        qr_origins=["https://accounts.kakao.com", "https://kauth.kakao.com"],
         domains=["korail.com"],
         app="카카오톡 > 더보기 > 우측 상단 QR코드 스캔 (코레일은 카카오 로그인을 거친다)",
         note="코레일 계정에 카카오 간편로그인이 연결되어 있어야 한다",
@@ -117,6 +121,8 @@ BUILTIN = [
         # 로그아웃 상태에서도 마이다이닝이 열리므로, MY 메뉴가 로그인 화면을 가리키는지로 판정한다.
         check_url="https://app.catchtable.co.kr/ct/mydining/my/planned",
         login_re=CATCHTABLE_LOGIN,
+        login_origins=["https://accounts.kakao.com", "https://kauth.kakao.com"],
+        qr_origins=["https://accounts.kakao.com", "https://kauth.kakao.com"],
         out_selector='a[href="/ct/login"]',
         ready_text="마이다이닝",
         domains=["catchtable.co.kr"],
@@ -131,6 +137,8 @@ BUILTIN = [
         refresh=["QR 코드 만들기"],
         check_url="https://app.catchtable.co.kr/ct/mydining/my/planned",
         login_re=CATCHTABLE_LOGIN,
+        login_origins=["https://nid.naver.com"],
+        qr_origins=["https://nid.naver.com"],
         out_selector='a[href="/ct/login"]',
         ready_text="마이다이닝",
         domains=["catchtable.co.kr"],
@@ -146,6 +154,7 @@ BUILTIN = [
         # 로그아웃 상태면 계정 첫 화면이 /sign-in 으로 튕긴다.
         check_url="https://accounts.daangn.com/",
         login_re=r"accounts\.daangn\.com/sign-in",
+        qr_origins=["https://daangn.com"],
         domains=["daangn.com"],
         app="당근 앱에 로그인해 둔 휴대폰의 카메라로 스캔",
         note="QR 유효 시간 1분",

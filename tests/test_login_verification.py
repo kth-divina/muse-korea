@@ -49,6 +49,9 @@ class Page:
     def wait_for_timeout(self, *_):
         pass
 
+    def on(self, *_):
+        pass
+
     def get_by_role(self, role, *, name, exact):
         assert exact
         return Locator(self.controls.get((role, name), ()))
@@ -151,10 +154,11 @@ def test_absent_response_and_access_denial_do_not_confirm_login(naver):
     assert flow.probe(Context(Page(naver.check_url, controls=positive, status=403)), naver) == (None, "blocked")
 
 
-def test_unverified_redirect_is_not_success_and_does_not_back_up(monkeypatch):
-    service = services.adhoc("https://example.invalid/login")
+def test_unverified_redirect_is_not_success_and_does_not_back_up(naver, monkeypatch):
+    service = replace(naver, login_url="https://example.invalid/login", check_url="https://example.invalid/account",
+                      login_re=r"example\.invalid/login")
     context = Context(Page("https://example.invalid/account"))
-    monkeypatch.setattr(flow, "_open", lambda *_: (context.page, 200))
+    monkeypatch.setattr(flow, "_open", lambda *_: context.page)
     monkeypatch.setattr(flow, "_shot", lambda *_args, **_kwargs: b"stub")
     monkeypatch.setattr(flow.qr, "find_qr", lambda _: None)
     monkeypatch.setattr(flow.time, "sleep", lambda *_: None)
@@ -168,8 +172,8 @@ def test_unverified_redirect_is_not_success_and_does_not_back_up(monkeypatch):
     assert "logged_in" not in events
     assert not saves
     history = flow.read_json(flow.meta_path(), {})
-    assert not history.get("custom", {}).get("logged_in_at")
-    assert not history.get("custom", {}).get("last_ok")
+    assert not history.get("naver", {}).get("logged_in_at")
+    assert not history.get("naver", {}).get("last_ok")
 
 
 def test_status_check_does_not_overwrite_vault_for_an_unverified_session(naver, capsys, monkeypatch):
