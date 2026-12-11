@@ -5,7 +5,7 @@ import re
 import time
 from pathlib import Path
 
-from . import qr
+from . import qr, services as service_registry, vault
 from .browser import keep_one_tab
 from .core import home, now, read_json, subdir, write_json, write_private
 from .services import Service
@@ -41,8 +41,8 @@ def notice(text: str) -> str:
 
 # ---------------------------------------------------------------- 쿠키 저장·복원
 
-def state_path() -> Path:
-    return home() / "state.json"
+def browser_marker() -> Path:
+    return home() / "browser-instance.json"
 
 
 def meta_path() -> Path:
@@ -55,29 +55,25 @@ def owned(cookies: list[dict], services) -> list[dict]:
 
 
 def save_state(context, services) -> int:
+    if vault.policy() != "enabled":
+        return 0
+    generation = vault.ensure_generation()
     cookies = owned(context.cookies(), services)
-    seen = read_json(state_path(), {}).get("browser")
-    write_json(state_path(), {"saved_at": now(), "cookies": cookies, **({"browser": seen} if seen else {})})
-    return len(cookies)
+    return len(cookies) if vault.write_cookies(cookies, generation) else 0
 
 
 def needs_restore(started: bool, instance: str, seen: str | None) -> bool:
-    """브라우저가 새로 켜졌으면 저장해 둔 쿠키를 되살려야 한다.
-
-    우리가 방금 띄웠거나(started), 지난번에 본 브라우저와 식별자가 다르면 새로 켜진 것이다.
-    MUSE_KR_CDP_URL 로 붙는 외부 브라우저는 우리가 띄우지 않으므로 식별자로만 알 수 있다.
-    """
+    """복원 대상인 전용 브라우저가 처음 시작됐거나 바뀌었는지 확인한다."""
     return bool(started) or bool(instance and instance != seen)
 
 
 def seen_browser() -> str | None:
-    return read_json(state_path(), {}).get("browser")
+    return read_json(browser_marker(), {}).get("browser")
 
 
 def remember_browser(instance: str) -> None:
-    state = read_json(state_path(), {})
-    if instance and state.get("browser") != instance:
-        write_json(state_path(), {**state, "browser": instance})
+    if instance and seen_browser() != instance:
+        write_json(browser_marker(), {"browser": instance})
 
 
 def restorable(saved: list[dict], present: list[dict], at: float | None = None) -> list[dict]:
@@ -99,7 +95,9 @@ def restorable(saved: list[dict], present: list[dict], at: float | None = None) 
 
 
 def restore_state(context) -> int:
-    saved = read_json(state_path(), {}).get("cookies", [])
+    saved = owned(vault.read_cookies(), service_registry.load().values())
+    if not saved:
+        return 0
     todo = restorable(saved, context.cookies())
     done = 0
     for cookie in todo:  # 하나가 거부돼도 나머지는 넣는다
@@ -350,42 +348,12 @@ def login(context, service: Service, emit, timeout: float = 180, out: Path | Non
                 pass
 
 
-# ---------------------------------------------------------------- 쿠키 내보내기·가져오기·로그아웃
-
-def export_cookies(context, service: Service, fmt: str) -> str:
-    import json
-
-    cookies = owned(context.cookies(), [service])
-    if fmt == "header":
-        return "; ".join(f"{c['name']}={c['value']}" for c in cookies)
-    if fmt == "netscape":
-        rows = ["# Netscape HTTP Cookie File"]
-        for c in cookies:
-            domain = c["domain"]
-            expires = int(c["expires"]) if c.get("expires", -1) not in (-1, None) else 0
-            rows.append("\t".join([
-                domain, "TRUE" if domain.startswith(".") else "FALSE", c.get("path", "/"),
-                "TRUE" if c.get("secure") else "FALSE", str(expires), c["name"], c["value"],
-            ]))
-        return "\n".join(rows) + "\n"
-    return json.dumps({"cookies": cookies}, ensure_ascii=False, indent=2)
-
-
-def import_cookies(context, data: dict, services) -> int:
-    cookies = owned(data.get("cookies", []), services)
-    todo = restorable(cookies, [])
-    done = 0
-    for cookie in todo:
-        try:
-            context.add_cookies([cookie])
-            done += 1
-        except Exception:
-            pass
-    return done
-
+# ---------------------------------------------------------------- 로컬 로그아웃
 
 def logout(context, service: Service, all_services) -> None:
     """이 브라우저에서 해당 서비스 쿠키를 지운다. (서비스 쪽 다른 기기 로그인은 그대로다)"""
+    # If the keyring is locked, an older backup still must not undo this logout.
+    vault.invalidate()
     for domain in {c["domain"] for c in owned(context.cookies(), [service])}:
         context.clear_cookies(domain=domain)
     meta = read_json(meta_path(), {})

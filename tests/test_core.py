@@ -17,6 +17,7 @@ from muse_korea.core import Emitter, write_private
 def isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("MUSE_KR_HOME", str(tmp_path / "home"))
     monkeypatch.delenv("MUSE_KR_CDP_URL", raising=False)
+    monkeypatch.delenv("MUSE_KR_SESSION_VAULT", raising=False)
 
 
 def make_page_png(payload: str, offset=(300, 200)) -> bytes:
@@ -189,14 +190,15 @@ def test_restore_when_browser_was_restarted():
     assert not flow.needs_restore(False, "", "old")  # 식별자를 알 수 없으면 건드리지 않는다
 
 
-def test_saving_cookies_keeps_seen_browser():
+def test_browser_marker_has_no_session_data():
     registry = list(services.load().values())
     flow.remember_browser("abc")
     flow.save_state(FakeContext([{"name": "s", "value": "1", "domain": ".naver.com", "path": "/"}]), registry)
     assert flow.seen_browser() == "abc"
     flow.remember_browser("")  # 빈 값으로 덮어쓰지 않는다
     assert flow.seen_browser() == "abc"
-    assert stat.S_IMODE(os.stat(flow.state_path()).st_mode) == 0o600
+    assert stat.S_IMODE(os.stat(flow.browser_marker()).st_mode) == 0o600
+    assert json.loads(flow.browser_marker().read_text()) == {"browser": "abc"}
 
 
 def test_browser_instance_from_websocket_url():
@@ -214,20 +216,6 @@ def test_refused_and_notices():
     assert flow.why("") == {}
     assert flow.why("blocked")["reason"] == "blocked" and "우회하지 않습니다" in flow.why("blocked")["hint"]
     assert "502" in flow.why("http_502")["hint"]
-
-
-def test_cookie_export_formats():
-    context = FakeContext([
-        {"name": "A", "value": "1", "domain": ".naver.com", "path": "/", "secure": True, "expires": 1999999999.5},
-        {"name": "B", "value": "2", "domain": "nid.naver.com", "path": "/", "expires": -1},
-        {"name": "C", "value": "3", "domain": ".kakao.com", "path": "/"},
-    ])
-    naver = services.load()["naver"]
-    assert flow.export_cookies(context, naver, "header") == "A=1; B=2"
-    rows = flow.export_cookies(context, naver, "netscape").splitlines()
-    assert rows[1] == ".naver.com\tTRUE\t/\tTRUE\t1999999999\tA\t1"
-    assert rows[2] == "nid.naver.com\tFALSE\t/\tFALSE\t0\tB\t2"
-    assert [c["name"] for c in json.loads(flow.export_cookies(context, naver, "json"))["cookies"]] == ["A", "B"]
 
 
 def test_private_files_are_600(tmp_path):
@@ -303,4 +291,4 @@ def test_cli_parses_main_commands():
     assert args.service == "naver" and args.detach and args.timeout == 60
     assert parser.parse_args(["login", "--url", "https://x.kr/login"]).service == "custom"
     assert parser.parse_args(["keepalive", "--install", "--interval", "15"]).interval == 15
-    assert parser.parse_args(["cookies", "kakao", "--format", "netscape"]).format == "netscape"
+    assert parser.parse_args(["vault-status"]).func.__name__ == "cmd_vault_status"

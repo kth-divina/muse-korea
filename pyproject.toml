@@ -35,6 +35,11 @@ Issues = "https://github.com/oswarld/muse-korea/issues"
 [project.scripts]
 muse-kr = "muse_korea.cli:main"
 
+[project.optional-dependencies]
+vault = [
+    "secretstorage>=3.5,<4 ; sys_platform == 'linux'",
+]
+
 [tool.hatch.version]
 path = "src/muse_korea/__init__.py"
 

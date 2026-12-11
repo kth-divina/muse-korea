@@ -175,12 +175,8 @@ def launch_args(binary: str, profile: Path, port: int, headless: bool, sandbox: 
         "--disable-session-crashed-bubble",
         "--hide-crash-restore-bubble",
     ]
-    if sys.platform == "darwin":
-        args.append("--use-mock-keychain")  # 키체인 허용 창이 뜨지 않게 한다
-    elif sys.platform.startswith("linux"):
-        args.append("--password-store=basic")  # 키링이 없는 VM에서도 쿠키를 저장한다
-        if not sandbox or (hasattr(os, "geteuid") and os.geteuid() == 0):
-            args.append("--no-sandbox")  # root이거나 샌드박스를 쓸 수 없는 컨테이너에서만 붙인다
+    if sys.platform.startswith("linux") and (not sandbox or (hasattr(os, "geteuid") and os.geteuid() == 0)):
+        args.append("--no-sandbox")  # root이거나 샌드박스를 쓸 수 없는 컨테이너에서만 붙인다
     if headless:
         args.append("--headless=new")
     args.append("about:blank")

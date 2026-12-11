@@ -10,8 +10,8 @@ import sys
 import time
 from pathlib import Path
 
-from . import __version__, browser, cron, flow, services, skill
-from .core import Emitter, home, read_json, subdir, write_private
+from . import __version__, browser, cron, flow, services, skill, vault
+from .core import Emitter, home, read_json, subdir
 
 TERMINAL = {"logged_in", "already_logged_in", "timeout", "error"}
 
@@ -39,8 +39,13 @@ def _session(args):
 def _prepare(context, info, emit=None) -> None:
     if info.get("warning") and emit:
         emit("info", message=info["warning"])
-    # 브라우저가 새로 켜졌으면(우리가 띄웠든 밖에서 다시 켜졌든) 저장해 둔 세션 쿠키를 되살린다.
+    if info.get("external") or vault.policy() != "enabled":
+        return
     if flow.needs_restore(info.get("started"), info.get("instance", ""), flow.seen_browser()):
+        if vault.status() != "ready":
+            if emit:
+                emit("info", message="키링을 사용할 수 없어 세션 백업을 복원하지 않습니다.")
+            return
         flow.restore_state(context)
     flow.remember_browser(info.get("instance", ""))
 
@@ -215,33 +220,13 @@ def cmd_keepalive(args) -> int:
         time.sleep(max(1, args.interval) * 60)
 
 
-# ---------------------------------------------------------------- cookies / logout / browser
+# ---------------------------------------------------------------- vault / logout / browser
 
-def cmd_cookies(args) -> int:
-    registry = services.load()
-    service = _service(args, registry)
-    with _session(args) as (context, info):
-        _prepare(context, info)
-        text = flow.export_cookies(context, service, args.format)
-    if args.output:
-        from .core import write_private
-
-        path = Path(args.output).expanduser()
-        write_private(path, text)
-        print(f"저장: {path} (권한 600)")
-    else:
-        print(text)
-    return 0
-
-
-def cmd_cookies_import(args) -> int:
-    data = json.loads(Path(args.file).expanduser().read_text(encoding="utf-8"))
-    registry = list(services.load().values())
-    with _session(args) as (context, info):
-        _prepare(context, info)
-        count = flow.import_cookies(context, data, registry)
-        flow.save_state(context, registry)
-    print(f"쿠키 {count}개를 가져왔습니다. `muse-kr status` 로 확인하세요.")
+def cmd_vault_status(args) -> int:
+    _print({
+        "session_vault": vault.status(),
+        "legacy_plaintext_present": (home() / "state.json").is_file(),
+    })
     return 0
 
 
@@ -292,6 +277,8 @@ def doctor() -> dict:
         "cdp_url": browser.external_endpoint() or browser.status().get("endpoint"),
         "skill": str(skill.target()) if skill.target().exists() else None,
         "keepalive_cron": cron.installed() or None,
+        "session_vault": vault.status(),
+        "legacy_plaintext_present": (home() / "state.json").is_file(),
         "claude": shutil.which("claude"),
         "codex": shutil.which("codex"),
     }
@@ -393,14 +380,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--install", action="store_true", help="crontab에 등록")
     p.add_argument("--uninstall", action="store_true", help="crontab에서 해제")
 
-    p = add("cookies", cmd_cookies, "서비스 쿠키 내보내기")
-    p.add_argument("service", nargs="?", default="custom")
-    p.add_argument("--url")
-    p.add_argument("--format", choices=["json", "netscape", "header"], default="json")
-    p.add_argument("-o", "--output", help="파일로 저장 (권한 600)")
-
-    p = add("cookies-import", cmd_cookies_import, "`cookies --format json` 으로 내보낸 파일 가져오기")
-    p.add_argument("file")
+    add("vault-status", cmd_vault_status, "브라우저 없이 세션 보관함 상태 확인")
 
     p = add("logout", cmd_logout, "이 브라우저에서 서비스 로그인 정보를 지운다")
     p.add_argument("service", nargs="?", default="custom")
