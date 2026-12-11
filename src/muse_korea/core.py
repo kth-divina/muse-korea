@@ -73,6 +73,9 @@ LOGIN_MESSAGES = {
     "vault_unavailable": "키링을 사용할 수 없어 세션 백업을 복원하지 않습니다.",
     "headless": "QR 로그인에는 직접 볼 수 있는 브라우저 창이 필요합니다.",
     "invalid_service": "서비스 이름에는 영문, 숫자, 하이픈, 밑줄만 사용할 수 있습니다.",
+    "run_not_found": "이 서비스의 로그인 작업을 찾지 못했습니다.",
+    "run_error": "로그인 작업을 준비하거나 기록하지 못했습니다.",
+    "login_busy": "이 프로필에서 다른 로그인 작업을 진행 중이거나 실행 잠금을 확인하지 못했습니다.",
     "window_closed": "로그인 창이 닫혔습니다.",
     "browser_error": "브라우저를 시작하거나 연결하지 못했습니다. doctor에서 확인하세요.",
     "login_error": "로그인 작업을 마치지 못했습니다. 브라우저에서 확인하세요.",
@@ -85,6 +88,10 @@ def valid_event_service(value) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value) is not None
 
 
+def valid_run_id(value) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) is not None
+
+
 def _login_status(event: str, fields: dict) -> dict:
     """Serialize only status: never admit arbitrary text, HTML, URLs or image data."""
     if event in LOGIN_SUCCESS_EVENTS and fields.get("verified") is not True:
@@ -93,6 +100,8 @@ def _login_status(event: str, fields: dict) -> dict:
     service = fields.get("service")
     if valid_event_service(service):
         record["service"] = service
+    if valid_run_id(fields.get("run_id")):
+        record["run_id"] = fields["run_id"]
     if record["event"] in ("qr", "screen"):
         record["browser_only"] = True
     if record["event"] == "qr" and type(fields.get("n")) is int and fields["n"] > 0:
@@ -113,13 +122,16 @@ def _login_status(event: str, fields: dict) -> dict:
 class Emitter:
     """Print and optionally store login state, not data from the login page."""
 
-    def __init__(self, as_json: bool, sink=None, log: Path | None = None):
+    def __init__(self, as_json: bool, sink=None, log: Path | None = None, *, run_id: str | None = None):
         self.as_json = as_json
         self.sink = sink or sys.stdout
         self.log = log
+        self.run_id = run_id
         self.events: list[dict] = []
 
     def __call__(self, event: str, **fields) -> dict:
+        if self.run_id is not None:
+            fields["run_id"] = self.run_id
         record = _login_status(event, fields)
         self.events.append(record)
         line = json.dumps(record, ensure_ascii=False)
@@ -138,6 +150,8 @@ class Emitter:
 
 def _human(r: dict) -> str:
     prefix = f"[{r['service']}] " if "service" in r else ""
+    if "run_id" in r:
+        prefix += f"[작업 {r['run_id']}] "
     kind = r["event"]
     if kind == "qr":
         return prefix + "QR 코드가 준비됐습니다. 열린 브라우저의 로그인 화면에서 직접 확인하세요."

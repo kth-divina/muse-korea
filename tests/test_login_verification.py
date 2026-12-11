@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-from muse_korea import cli, flow, services
+from muse_korea import cli, flow, runs, services
 
 
 @pytest.fixture(autouse=True)
@@ -207,12 +207,13 @@ def test_offline_status_does_not_present_history_as_current(naver, capsys, monke
     ("logged_in", None, "unverified", 3),
 ])
 def test_wait_only_reports_verified_success_events(capsys, monkeypatch, event, verified, expected, status):
-    record = {"event": event, "service": "naver"}
+    run = runs.create("naver")
+    record = {"event": event, "service": "naver", "run_id": run.id}
     if verified is not None:
         record["verified"] = verified
-    cli._events_file("naver").write_text(json.dumps(record) + "\n", encoding="utf-8")
+    run.events.write_text(json.dumps(record) + "\n", encoding="utf-8")
     monkeypatch.setattr(cli.time, "sleep", lambda *_: None)
-    assert cli.main(["wait", "naver", "--json"]) == status
+    assert cli.main(["wait", "naver", "--run-id", run.id, "--json"]) == status
     assert json.loads(capsys.readouterr().out)["event"] == expected
 
 

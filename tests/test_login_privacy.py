@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from muse_korea import browser, cli, flow, services
+from muse_korea import browser, cli, flow, runs, services
 from muse_korea.core import Emitter
 
 DUMMY_URL = "https://example.invalid/confirm?dummy=synthetic-only"
@@ -64,12 +64,12 @@ def test_qr_browser_capture_never_saved_as_a_file(tmp_path, monkeypatch):
 
 
 def test_wait_does_not_repeat_legacy_sensitive_fields(tmp_path, capsys, monkeypatch):
-    path = cli._events_file("naver")
-    path.write_text(json.dumps({
-        "event": "qr", "service": "naver", "n": 1, "qr_link": DUMMY_URL, "text": DUMMY_PAGE,
+    run = runs.create("naver")
+    run.events.write_text(json.dumps({
+        "event": "qr", "service": "naver", "n": 1, "run_id": run.id, "qr_link": DUMMY_URL, "text": DUMMY_PAGE,
     }) + "\n")
     monkeypatch.setattr(cli.time, "sleep", lambda *_: None)
-    assert cli.main(["wait", "naver", "--json"]) == 0
+    assert cli.main(["wait", "naver", "--run-id", run.id, "--json"]) == 0
     assert "synthetic-only" not in capsys.readouterr().out
 
 
@@ -101,11 +101,9 @@ def test_wait_does_not_open_the_old_event_file(tmp_path, capsys, monkeypatch):
     legacy.parent.mkdir()
     payload = json.dumps({"event": "qr", "qr_link": DUMMY_URL}) + "\n"
     legacy.write_text(payload)
-    monkeypatch.setattr(cli, "_worker_alive", lambda _: False)
-
     assert cli.main(["wait", "naver", "--json"]) == 1
     result = json.loads(capsys.readouterr().out)
-    assert result["reason"] == "not_running"
+    assert result["reason"] == "run_not_found"
     assert legacy.read_text() == payload  # No automatic deletion as part of an upgrade.
 
 

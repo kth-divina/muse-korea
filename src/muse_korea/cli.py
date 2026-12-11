@@ -8,10 +8,9 @@ import shutil
 import subprocess
 import sys
 import time
-from pathlib import Path
 
-from . import __version__, browser, cron, flow, services, skill, vault
-from .core import Emitter, LOGIN_EVENTS, LOGIN_SUCCESS_EVENTS, home, read_json, subdir, valid_event_service, write_private
+from . import __version__, browser, cron, flow, runs, services, skill, vault
+from .core import Emitter, LOGIN_SUCCESS_EVENTS, home, read_json, valid_event_service, write_json
 
 TERMINAL = LOGIN_SUCCESS_EVENTS | {"timeout", "error", "unverified"}
 
@@ -52,69 +51,37 @@ def _prepare(context, info, emit=None) -> None:
 
 # ---------------------------------------------------------------- login / wait
 
-def _run_file(name: str, suffix: str) -> Path:
-    # Use a new spool namespace; never open pre-upgrade login event files.
-    return subdir("run") / f"{name}.status-v2.{suffix}"
-
-
-def _events_file(name: str) -> Path:
-    return _run_file(name, "jsonl")
-
-
-def _read_events(name: str) -> list[dict]:
-    try:
-        lines = _events_file(name).read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return []
-    out = []
-    for line in lines:
-        try:
-            record = json.loads(line)
-            if isinstance(record, dict) and isinstance(record.get("event"), str) and record["event"] in LOGIN_EVENTS:
-                out.append(record)
-        except ValueError:
-            pass
-    return out
-
-
-def _worker_alive(name: str) -> bool:
-    pid = read_json(_run_file(name, "pid"), {}).get("pid")
-    if not pid:
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
-
-
-def _follow(name: str, timeout: float, as_json: bool) -> int:
+def _follow(run: runs.Run, timeout: float, as_json: bool) -> int:
     """백그라운드 로그인의 새 이벤트를 출력한다. 새 이벤트가 오거나 끝나면 바로 돌아온다."""
-    cursor_file = _run_file(name, "cursor")
-    cursor = read_json(cursor_file, {}).get("n", 0)
-    out = Emitter(as_json)
-    deadline = time.time() + timeout
+    position = read_json(run.cursor, {})
+    cursor = position.get("n", 0) if isinstance(position, dict) else 0
+    if type(cursor) is not int or cursor < 0:
+        cursor = 0
+    out = Emitter(as_json, run_id=run.id)
+    deadline = time.monotonic() + timeout
     while True:
-        events = _read_events(name)
+        events = runs.read_events(run)
         fresh = events[cursor:]
         if fresh:
             time.sleep(0.4)  # 연달아 오는 이벤트를 한 번에 묶는다
-            events = _read_events(name)
+            events = runs.read_events(run)
             fresh = events[cursor:]
             for record in fresh:
                 out(record.pop("event"), **record)
-            cursor_file.write_text(json.dumps({"n": len(events)}))
+            write_json(run.cursor, {"n": len(events)})
             last = next((e for e in reversed(out.events) if e["event"] in TERMINAL), None)
             if last is None:
                 return 0
             if last["event"] in LOGIN_SUCCESS_EVENTS:
                 return 0 if last.get("verified") is True else 3
             return {"timeout": 2, "error": 1, "unverified": 3}[last["event"]]
-        if not _worker_alive(name):
-            out("error", service=name, reason="not_running")
+        if not runs.worker_alive(run):
+            if len(runs.read_events(run)) > cursor:
+                continue  # The worker can write its final event just before it exits.
+            out("error", service=run.service, reason="not_running")
             return 1
-        if time.time() >= deadline:
-            out("pending", service=name)
+        if time.monotonic() >= deadline:
+            out("pending", service=run.service)
             return 0
         time.sleep(0.5)
 
@@ -130,21 +97,34 @@ def cmd_login(args) -> int:
         Emitter(as_json)("error", service=service.name, reason="headless")
         return 1
 
+    run = None
     if args.detach:
-        log = _events_file(service.name)
-        write_private(log, "")
-        write_private(_run_file(service.name, "cursor"), json.dumps({"n": 0}))
-        command = [sys.executable, "-m", "muse_korea", "login", service.name, "--worker", "--timeout", str(args.timeout)]
-        if args.url:
-            command += ["--url", args.url]
-        if args.force:
-            command.append("--force")
-        proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, start_new_session=True)
-        write_private(_run_file(service.name, "pid"), json.dumps({"pid": proc.pid}))
-        return _follow(service.name, 60, as_json)
+        try:
+            run = runs.create(service.name)
+            command = [sys.executable, "-m", "muse_korea", "login", service.name, "--worker", "--run-id", run.id,
+                       "--timeout", str(args.timeout)]
+            if args.url:
+                command += ["--url", args.url]
+            if args.force:
+                command.append("--force")
+            proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, start_new_session=True)
+            try:
+                runs.publish(run, proc.pid)
+            except (OSError, runs.RunError):
+                proc.terminate()  # This process started the worker; never signal a saved PID.
+                raise
+            return _follow(run, 60, as_json)
+        except (OSError, runs.RunError):
+            Emitter(as_json, run_id=run.id if run else None)("error", service=service.name, reason="run_error")
+            return 1
 
-    emit = Emitter(as_json, log=_events_file(service.name) if args.worker else None)
+    if args.worker:
+        run = runs.load(service.name, args.run_id) if args.run_id else None
+        if run is None:
+            Emitter(as_json)("error", service=service.name, reason="run_not_found")
+            return 1
+    emit = Emitter(as_json, log=run.events if run else None, run_id=run.id if run else None)
     try:
         with _session(args) as (context, info):
             if info.get("headless") or args.headless:
@@ -162,7 +142,15 @@ def cmd_wait(args) -> int:
     if not valid_event_service(args.service):
         Emitter(_json_mode(args))("error", reason="invalid_service")
         return 1
-    return _follow(args.service, args.timeout, _json_mode(args))
+    run = runs.load(args.service, args.run_id)
+    if run is None:
+        Emitter(_json_mode(args))("error", service=args.service, reason="run_not_found")
+        return 1
+    try:
+        return _follow(run, args.timeout, _json_mode(args))
+    except OSError:
+        Emitter(_json_mode(args), run_id=run.id)("error", service=args.service, reason="run_error")
+        return 1
 
 
 # ---------------------------------------------------------------- status / keepalive
@@ -394,11 +382,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("service", nargs="?", default="custom")
     p.add_argument("--url", help="목록에 없는 사이트의 로그인 주소")
     p.add_argument("--timeout", type=float, default=180, help="기다리는 시간(초), 기본 180")
-    p.add_argument("--detach", action="store_true", help="백그라운드로 진행하고 상태 변화만 출력한다")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--detach", action="store_true", help="백그라운드로 진행하고 상태 변화만 출력한다")
     p.add_argument("--force", action="store_true", help="이미 로그인돼 있어도 다시 로그인")
-    p.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    mode.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--run-id", help=argparse.SUPPRESS)
 
     p = add("wait", cmd_wait, "--detach 로 시작한 로그인의 다음 변화를 기다린다")
+    p.add_argument("--run-id", help="특정 로그인 작업 ID. 생략하면 이 서비스의 최신 작업")
     p.add_argument("service")
     p.add_argument("--timeout", type=float, default=120)
 
