@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from . import __version__, browser, cron, flow, services, skill, vault
-from .core import Emitter, home, read_json, subdir
+from .core import Emitter, home, read_json, subdir, write_private
 
 TERMINAL = {"logged_in", "already_logged_in", "timeout", "error"}
 
