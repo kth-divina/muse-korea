@@ -7,6 +7,8 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
 from . import qr, services as service_registry, vault
 from .browser import keep_one_tab
 from .core import home, now, read_json, write_json
@@ -17,6 +19,8 @@ POLL = 1.5
 
 # 서비스가 이 컴퓨터를 막은 경우. muse-kr 은 우회하지 않고, 무슨 일인지만 알린다.
 REFUSED_STATUS = (403, 429)
+ACCESS_DENIED_TEXT = re.compile(r"^access denied", re.IGNORECASE)
+NETWORK_CHANGED_TEXT = re.compile(r"네트워크[^.\n]{0,15}(변경|바뀌|바뀐)")
 HINTS = {
     "blocked": "서비스가 이 컴퓨터의 접속을 거부했습니다. VM·데이터센터 IP나 헤드리스 브라우저를 막는 서비스에서 생깁니다. "
                "muse-kr 은 차단을 우회하지 않습니다. 다른 네트워크의 컴퓨터에서 쓰거나, 이 환경에서는 이 서비스를 쓸 수 없다고 사용자에게 알리세요.",
@@ -26,20 +30,23 @@ HINTS = {
     "unverified": "공식 확인 화면에서 로그인 증거를 찾지 못했습니다.",
     "unexpected_origin": "설정한 서비스의 확인 주소로 열리지 않았습니다.",
     "no_response": "정상적인 페이지 응답을 확인하지 못했습니다.",
+    "navigation_timeout": "확인 페이지를 여는 데 시간이 너무 오래 걸렸습니다.",
+    "verification_timeout": "페이지는 열렸지만 제한 시간 안에 로그인 상태를 확인하지 못했습니다.",
+    "verification_error": "페이지는 열렸지만 로그인 상태를 확인하는 중 오류가 발생했습니다.",
     "error": "페이지를 열지 못했습니다. 네트워크 연결을 확인하세요.",
 }
 
 
 def refused(status: int, text: str = "") -> bool:
     """서버가 접속을 거부했는가. 쿠팡은 막은 IP에 403과 'Access Denied' 화면을 준다."""
-    return status in REFUSED_STATUS or text.strip()[:200].lower().startswith("access denied")
+    return status in REFUSED_STATUS or bool(ACCESS_DENIED_TEXT.match(text.lstrip()))
 
 
 def notice(text: str) -> str:
     """화면 글자에서 우리가 풀 수 없는 차단 안내를 알아본다. 없으면 빈 문자열."""
     if refused(0, text):
         return "blocked"
-    if re.search(r"네트워크[^.\n]{0,15}(변경|바뀌|바뀐)", text):
+    if NETWORK_CHANGED_TEXT.search(text):
         return "network_changed"
     return ""
 
@@ -169,15 +176,17 @@ def probe(context, service: Service, click: bool = False) -> tuple[bool | None, 
     if origin is None:
         return None, "unexpected_origin"
     page = context.new_page()
+    navigated = False
     try:
         response = page.goto(service.check_url, wait_until="domcontentloaded", timeout=30000)
-        page.wait_for_timeout(2500)
         if response is None:
             return None, "no_response"
         status = response.status
         if not 200 <= status < 300:
             return None, "blocked" if refused(status) else f"http_{status}"
 
+        navigated = True
+        page.wait_for_timeout(2500)
         deadline = time.monotonic() + 8
         while True:
             observed_origin = _https_origin(page.url)
@@ -185,10 +194,13 @@ def probe(context, service: Service, click: bool = False) -> tuple[bool | None, 
                 return False, ""
             if observed_origin != origin:
                 return None, "unexpected_origin"
-            body = page.inner_text("body", timeout=2500)
-            if refused(0, body):
+            # Look only for relevant visible notices and controls; never wait for
+            # or retrieve the whole body of an account page to verify a session.
+            if _visible(page.get_by_text(ACCESS_DENIED_TEXT)):
                 return None, "blocked"
-            if service.ready_text and service.ready_text not in body:
+            if _visible(page.get_by_text(NETWORK_CHANGED_TEXT)):
+                return None, "network_changed"
+            if service.ready_text and not _visible(page.get_by_text(service.ready_text)):
                 if time.monotonic() >= deadline:
                     return None, "not_ready"
                 page.wait_for_timeout(400)
@@ -205,8 +217,10 @@ def probe(context, service: Service, click: bool = False) -> tuple[bool | None, 
                         return None, "unexpected_origin"
                     _click(page, text, wait=0)
             return True, ""
+    except PlaywrightTimeoutError:
+        return None, "verification_timeout" if navigated else "navigation_timeout"
     except Exception:
-        return None, "error"
+        return None, "verification_error" if navigated else "error"
     finally:
         try:
             keep_one_tab(context, page)

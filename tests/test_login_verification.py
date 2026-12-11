@@ -2,9 +2,11 @@
 
 import json
 from contextlib import contextmanager
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from muse_korea import cli, flow, services
 
@@ -50,6 +52,10 @@ class Page:
         assert exact
         return Locator(self.controls.get((role, name), ()))
 
+    def get_by_text(self, text):
+        matched = text in self.body if isinstance(text, str) else text.search(self.body)
+        return Locator((True,)) if matched else Locator()
+
     def locator(self, selector):
         return Locator(self.selectors.get(selector, ()))
 
@@ -86,6 +92,45 @@ def test_visible_exact_logout_control_is_required(naver):
     page = Page(naver.check_url, controls=hit)
     assert flow.probe(Context(page), naver) == (True, "")
     assert flow.probe(Context(Page(naver.check_url, controls=hidden)), naver) == (None, "unverified")
+
+
+def _timeout(*_args, **_kwargs):
+    raise PlaywrightTimeoutError("fixture timeout")
+
+
+@pytest.mark.parametrize("visible, expected", [(True, (True, "")), (False, (None, "unverified"))])
+def test_whole_body_read_is_not_required_for_status(naver, monkeypatch, visible, expected):
+    page = Page(naver.check_url, controls={("link", "로그아웃"): (visible,)})
+    monkeypatch.setattr(page, "inner_text", _timeout)
+    assert flow.probe(Context(page), naver) == expected
+
+
+@pytest.mark.parametrize("method, reason", [("goto", "navigation_timeout"), ("get_by_role", "verification_timeout")])
+def test_probe_distinguishes_navigation_and_verification_timeouts(naver, monkeypatch, method, reason):
+    page = Page(naver.check_url)
+    monkeypatch.setattr(page, method, _timeout)
+    assert flow.probe(Context(page), naver) == (None, reason)
+
+
+@pytest.mark.parametrize("body, reason", [
+    ("Access Denied", "blocked"),
+    ("네트워크 정보가 변경되어 로그인을 진행할 수 없습니다.", "network_changed"),
+])
+def test_visible_access_notice_takes_precedence_over_logout(naver, monkeypatch, body, reason):
+    page = Page(naver.check_url, body=body, controls={("link", "로그아웃"): (True,)})
+    monkeypatch.setattr(page, "inner_text", _timeout)
+    assert flow.probe(Context(page), naver) == (None, reason)
+
+
+def test_configured_ready_text_still_gates_verification(naver, monkeypatch):
+    service = replace(naver, ready_text="계정 정보")
+    page = Page(service.check_url, controls={("link", "로그아웃"): (True,)})
+    monkeypatch.setattr(page, "inner_text", _timeout)
+    clock = iter([0, 9, 10])
+    monkeypatch.setattr(flow.time, "monotonic", lambda: next(clock))
+    assert flow.probe(Context(page), service) == (None, "not_ready")
+    page.body = "계정 정보"
+    assert flow.probe(Context(page), service) == (True, "")
 
 
 def test_wrong_origin_cannot_confirm_an_account(naver):
