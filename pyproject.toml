@@ -28,9 +28,9 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/oswarld/muse-korea"
-Repository = "https://github.com/oswarld/muse-korea"
-Issues = "https://github.com/oswarld/muse-korea/issues"
+Homepage = "https://github.com/kth-divina/muse-korea"
+Repository = "https://github.com/kth-divina/muse-korea"
+"Upstream issues" = "https://github.com/oswarld/muse-korea/issues"
 
 [project.scripts]
 muse-kr = "muse_korea.cli:main"

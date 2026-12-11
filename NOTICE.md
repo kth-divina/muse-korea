@@ -25,7 +25,7 @@ uv는 없을 때 항상 받고, Claude Code와 Codex CLI는 구성에 넣은 경
 두 도구를 쓰려면 각 서비스의 계정이 필요합니다.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/oswarld/muse-korea/main/install.sh | MUSE_KOREA_COMPONENTS=kr,claude,codex bash
+curl -fsSL https://raw.githubusercontent.com/kth-divina/muse-korea/main/install.sh | MUSE_KOREA_COMPONENTS=kr,claude,codex bash
 ```
 
 ## muse-kr이 쓰는 라이브러리

@@ -8,7 +8,7 @@
 # 다시 실행하면 muse-kr 은 최신으로 올리고, 이미 있는 Claude Code·Codex CLI 는 건드리지 않는다.
 set -euo pipefail
 
-REPO="${MUSE_KOREA_REPO:-oswarld/muse-korea}"
+REPO="${MUSE_KOREA_REPO:-kth-divina/muse-korea}"
 REF="${MUSE_KOREA_REF:-main}"
 COMPONENTS="${MUSE_KOREA_COMPONENTS:-kr}"
 

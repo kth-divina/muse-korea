@@ -12,7 +12,7 @@ description: 한국 서비스(네이버, 카카오, 쿠팡, 정부24, 코레일,
 ## 1. 설치
 
 ```bash
-uv tool install https://github.com/oswarld/muse-korea/archive/refs/heads/main.tar.gz
+uv tool install https://github.com/kth-divina/muse-korea/archive/refs/heads/main.tar.gz
 muse-kr setup
 ```
 
