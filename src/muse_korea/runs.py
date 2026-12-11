@@ -83,6 +83,16 @@ def publish(run: Run, pid: int) -> None:
     write_json(run.path.parent / "latest.json", {"id": run.id})
 
 
+def claim(run: Run) -> bool:
+    """Allow a worker to execute a run ID only once, even across processes."""
+    try:
+        fd = os.open(run.path / "started", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return False
+    os.close(fd)
+    return True
+
+
 def worker_alive(run: Run) -> bool:
     worker = read_json(run.path / "worker.json", {})
     pid = worker.get("pid") if isinstance(worker, dict) else None

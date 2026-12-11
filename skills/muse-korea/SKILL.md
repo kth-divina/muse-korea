@@ -32,13 +32,14 @@ muse-kr login naver --detach     # naver | kakao | coupang | gov24 | korail | ca
 상태 알림의 예:
 
 ```json
-{"event": "qr", "service": "naver", "browser_only": true, "n": 1}
+{"event":"qr","service":"naver","run_id":"0123456789abcdef0123456789abcdef","browser_only":true,"n":1}
 ```
 
 1. 사용자가 전용 브라우저에서 로그인 화면과 QR을 직접 보도록 안내한다. 화면을
    직접 열어 줄 수 없다면 캡처나 링크를 공유하지 말고 공식 로그인 방법을 안내한다.
-2. `muse-kr wait naver --timeout 120`로 다음 상태를 확인한다. `qr` 또는 `screen`이면
-   브라우저 화면을 직접 보도록 안내한다. `blocked`이면 우회하거나 반복 시도하지 않는다.
+2. `muse-kr wait naver --run-id <작업 ID> --timeout 120`로 같은 작업의 다음 상태를 확인한다.
+   `qr` 또는 `screen`이면 브라우저 화면을 직접 보도록 안내한다. 차단, 추가 인증,
+   미검증 주소 또는 QR이 표시되면 이 흐름을 중단하고 공식 로그인 방법만 안내한다. 우회하거나 반복 시도하지 않는다.
 3. `logged_in`과 `already_logged_in`에 `verified: true`가 함께 있으면 확인된 종료 상태다. `unverified`는 로그인 여부 미확인이다. `status --offline`의 이전 기록으로 현재 로그인을 판단하지 않는다.
    오류와 시간 초과는 상태만 알려준다. QR을 보여 주거나 로그를 가져오기 위해 파일을 열지 않는다.
 
@@ -61,6 +62,8 @@ muse-kr keepalive --install    # 20분마다 자동 실행 (crontab). --uninstal
 
 - 기본 설정에는 별도 쿠키 백업이 없다. 소유자가 명시적으로 활성화했고 Linux 키링이
   `ready`일 때만 전용 브라우저의 세션을 담은 백업을 사용한다. 상태는 `muse-kr vault-status`로 본다.
+- 검증한 서비스만 별도 키링 항목에 저장하며, 24시간 이내 백업만 같은 전용 프로필에서 복원한다.
+  이전 통합 키링 백업은 복원하거나 이전하지 않는다.
 - 쿠키 파일이나 값을 만들거나 요청하지 않는다. 이전 평문 백업을 발견해도 자동으로 읽거나 이전하지 않는다.
 - 웹사이트에서 만료 또는 거절된 세션을 우회하지 않는다. 외부 브라우저에는 키링 백업·복원을 하지 않는다.
 

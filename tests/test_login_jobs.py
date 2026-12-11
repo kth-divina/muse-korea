@@ -5,7 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from muse_korea import cli
+from muse_korea import cli, runs
+from muse_korea.locking import profile_lock
 
 
 @pytest.fixture(autouse=True)
@@ -62,3 +63,61 @@ def test_wait_does_not_report_pre_upgrade_history_as_current(capsys, tmp_path, m
     monkeypatch.setattr(cli.time, "sleep", lambda *_: None)
     assert cli.main(["wait", "naver", "--json"]) == 1
     assert json.loads(capsys.readouterr().out)["reason"] == "run_not_found"
+
+
+def test_run_rejects_a_result_assigned_to_another_run(capsys):
+    old = runs.create("naver")
+    newer = runs.create("naver")
+    newer.events.write_text(json.dumps({"run_id": old.id, "service": "naver", "event": "logged_in", "verified": True}) + "\n")
+    assert cli.main(["wait", "naver", "--run-id", newer.id, "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "not_running"
+
+
+@pytest.mark.parametrize("detach", [[], ["--detach"]])
+def test_unconfigured_login_fails_before_browser_or_worker(monkeypatch, capsys, detach):
+    def unexpected(*_, **__):
+        pytest.fail("A manual-only service must not launch a browser or a worker")
+
+    monkeypatch.setattr(cli, "_session", unexpected)
+    monkeypatch.setattr(cli.subprocess, "Popen", unexpected)
+    assert cli.main(["login", "--url", "https://example.invalid/login", *detach, "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "manual_login"
+
+
+def test_concurrent_login_refuses_to_open_another_browser_job(monkeypatch, capsys):
+    def unexpected(_):
+        pytest.fail("A second login must not touch the in-use profile")
+
+    monkeypatch.setattr(cli, "_session", unexpected)
+    with profile_lock("login-worker", timeout=0):
+        assert cli.main(["login", "naver", "--json"]) == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "login_busy"
+
+
+def test_unregistered_logout_does_not_touch_a_profile(monkeypatch, capsys):
+    def unexpected(_):
+        pytest.fail("Unregistered logout must not open a browser")
+
+    monkeypatch.setattr(cli, "_session", unexpected)
+    assert cli.main(["logout", "--url", "https://example.invalid/account"]) == 1
+    assert "등록된 서비스만" in capsys.readouterr().err
+
+
+def test_worker_id_cannot_be_used_to_append_a_second_result(monkeypatch, capsys):
+    from contextlib import nullcontext
+
+    run = runs.create("naver")
+    monkeypatch.setattr(cli, "_session", lambda _: nullcontext((None, {})))
+    monkeypatch.setattr(cli, "_prepare", lambda *_: None)
+
+    def finish(_ctx, _service, emit, **_):
+        emit("timeout", service="naver")
+        return 2
+
+    monkeypatch.setattr(cli.flow, "login", finish)
+    args = ["login", "naver", "--worker", "--run-id", run.id, "--json"]
+    assert cli.main(args) == 2
+    assert cli.main(args) == 1
+    assert [record["event"] for record in runs.read_events(run)] == ["timeout"]
+    replies = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert replies[-1]["reason"] == "run_started"

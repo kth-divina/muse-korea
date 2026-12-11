@@ -11,7 +11,7 @@ import time
 
 from . import __version__, browser, cron, flow, runs, services, skill, vault
 from .core import Emitter, LOGIN_SUCCESS_EVENTS, home, read_json, valid_event_service, write_json
-from .locking import LockUnavailable
+from .locking import LockUnavailable, profile_lock
 
 TERMINAL = LOGIN_SUCCESS_EVENTS | {"timeout", "error", "unverified"}
 
@@ -90,6 +90,9 @@ def cmd_login(args) -> int:
     if not valid_event_service(service.name):
         Emitter(as_json)("error", reason="invalid_service")
         return 1
+    if not flow.qr_entry_allowed(service):
+        Emitter(as_json)("error", service=service.name, reason="manual_login")
+        return 1
     if args.headless and not args.worker:
         Emitter(as_json)("error", service=service.name, reason="headless")
         return 1
@@ -100,8 +103,6 @@ def cmd_login(args) -> int:
             run = runs.create(service.name)
             command = [sys.executable, "-m", "muse_korea", "login", service.name, "--worker", "--run-id", run.id,
                        "--timeout", str(args.timeout)]
-            if args.url:
-                command += ["--url", args.url]
             if args.force:
                 command.append("--force")
             proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -121,15 +122,25 @@ def cmd_login(args) -> int:
         if run is None:
             Emitter(as_json)("error", service=service.name, reason="run_not_found")
             return 1
+        try:
+            if not runs.claim(run):
+                Emitter(as_json, run_id=run.id)("error", service=service.name, reason="run_started")
+                return 1
+        except OSError:
+            Emitter(as_json, run_id=run.id)("error", service=service.name, reason="run_error")
+            return 1
     emit = Emitter(as_json, log=run.events if run else None, run_id=run.id if run else None)
     try:
-        with _session(args) as (context, info):
+        with profile_lock("login-worker", timeout=0), _session(args) as (context, info):
             if info.get("headless") or args.headless:
                 emit("error", service=service.name, reason="headless")
                 return 1
             _prepare(context, info, emit)
             return flow.login(context, service, emit, timeout=args.timeout, force=args.force,
                               all_services=list(registry.values()))
+    except LockUnavailable:
+        emit("error", service=service.name, reason="login_busy")
+        return 1
     except browser.BrowserError:
         emit("error", service=service.name, reason="browser_error")
         return 1
@@ -244,6 +255,9 @@ def cmd_vault_status(args) -> int:
 def cmd_logout(args) -> int:
     registry = services.load()
     service = _service(args, registry)
+    if service.name == "custom":
+        print("오류: 등록된 서비스만 로그아웃할 수 있습니다. 그 밖의 사이트는 공식 화면에서 직접 로그아웃하세요.", file=sys.stderr)
+        return 1
     with _session(args) as (context, _info):
         try:
             flow.logout(context, service, list(registry.values()))
@@ -379,7 +393,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = add("login", cmd_login, "QR 로그인: 브라우저를 열고 로그인될 때까지 기다린다")
     p.add_argument("service", nargs="?", default="custom")
-    p.add_argument("--url", help="목록에 없는 사이트의 로그인 주소")
+    p.add_argument("--url", help="등록되지 않은 사이트는 자동으로 열지 않고 수동 로그인 안내")
     p.add_argument("--timeout", type=float, default=180, help="기다리는 시간(초), 기본 180")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--detach", action="store_true", help="백그라운드로 진행하고 상태 변화만 출력한다")
@@ -408,7 +422,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = add("logout", cmd_logout, "이 브라우저에서 서비스 로그인 정보를 지운다")
     p.add_argument("service", nargs="?", default="custom")
-    p.add_argument("--url")
+    p.add_argument("--url", help=argparse.SUPPRESS)
 
     p = add("browser", cmd_browser, "전용 브라우저 시작·종료·상태")
     p.add_argument("action", choices=["start", "stop", "status"])

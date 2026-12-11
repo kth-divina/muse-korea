@@ -397,9 +397,20 @@ def _click(page, text: str, wait: float = 6.0, *, guard=None) -> bool:
                     item = locator.nth(i)
                     if not item.is_visible():
                         continue
-                    if guard is not None:
-                        guard()
-                    item.click(timeout=2500)
+                    if guard is None:
+                        item.click(timeout=2500)
+                    else:
+                        # Bind the click to this document before rechecking the page.
+                        # A locator alone could resolve a new target after navigation.
+                        target = item.element_handle(timeout=1000)
+                        try:
+                            guard()
+                            target.click(timeout=2500)
+                        finally:
+                            try:
+                                target.dispose()
+                            except Exception:
+                                pass
                     return True
             except _LoginHalt:
                 raise
