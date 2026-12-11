@@ -363,6 +363,15 @@ def status() -> dict:
     return {"running": True, **_public_info(managed[0])} if managed else {"running": False}
 
 
+def is_current(instance: str) -> bool:
+    """Check that a previously connected managed Chrome has not been replaced."""
+    try:
+        managed = _managed_browser(_profile_dir())
+        return bool(managed and managed[0]["instance"] == instance)
+    except (BrowserError, OSError):
+        return False
+
+
 @contextmanager
 def _connect(ws: str):
     from playwright.sync_api import sync_playwright

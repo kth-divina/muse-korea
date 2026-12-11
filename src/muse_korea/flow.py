@@ -4,12 +4,15 @@ from __future__ import annotations
 import hashlib
 import re
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
+from uuid import uuid4
 
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-from . import qr, services as service_registry, vault
+from . import browser, qr, services as service_registry, vault
 from .browser import keep_one_tab
 from .core import home, now, read_json, write_json
 from .locking import LockUnavailable, profile_lock
@@ -24,7 +27,7 @@ ACCESS_DENIED_TEXT = re.compile(r"^access denied", re.IGNORECASE)
 NETWORK_CHANGED_TEXT = re.compile(r"네트워크[^.\n]{0,15}(변경|바뀌|바뀐)")
 CHALLENGE_TEXT = re.compile(r"보안\s*문자|자동\s*입력\s*방지|로봇이\s*아닙니다|verify (?:that )?you are human|\bcaptcha\b", re.I)
 CHALLENGE_FRAME = 'iframe[src*="/recaptcha/api2/bframe"], iframe[src*="hcaptcha.com"][title*="challenge" i]'
-LOGIN_STOPS = ("blocked", "network_changed", "challenge", "unexpected_origin")
+LOGIN_STOPS = ("blocked", "network_changed", "challenge", "unexpected_origin", "state_changed", "state_unavailable")
 HINTS = {
     "blocked": "서비스가 이 컴퓨터의 접속을 거부했습니다. VM·데이터센터 IP나 헤드리스 브라우저를 막는 서비스에서 생깁니다. "
                "muse-kr 은 차단을 우회하지 않습니다. 다른 네트워크의 컴퓨터에서 쓰거나, 이 환경에서는 이 서비스를 쓸 수 없다고 사용자에게 알리세요.",
@@ -38,6 +41,10 @@ HINTS = {
     "navigation_timeout": "확인 페이지를 여는 데 시간이 너무 오래 걸렸습니다.",
     "verification_timeout": "페이지는 열렸지만 제한 시간 안에 로그인 상태를 확인하지 못했습니다.",
     "verification_error": "페이지는 열렸지만 로그인 상태를 확인하는 중 오류가 발생했습니다.",
+    "state_changed": "확인하는 동안 로그인 기록이나 브라우저가 바뀌어 결과를 저장하지 않았습니다.",
+    "state_unavailable": "로그인 상태를 안전하게 확인하거나 기록할 수 없었습니다.",
+    "restore_incomplete": "백업 쿠키 일부 또는 전체를 복원하지 못했습니다. 완료로 기록하지 않았습니다.",
+    "vault_unavailable": "키링이나 전용 브라우저에 접근하지 못해 백업을 복원하지 않았습니다.",
     "challenge": "추가 확인이나 보안 문자가 필요합니다. 자동으로 진행하지 않습니다.",
     "error": "페이지를 열지 못했습니다. 네트워크 연결을 확인하세요.",
 }
@@ -60,7 +67,7 @@ def notice(text: str) -> str:
 # ---------------------------------------------------------------- 쿠키 저장·복원
 
 def browser_marker() -> Path:
-    return home() / "browser-instance.json"
+    return home() / "browser-instance-v2.json"  # Old builds could mark a failed restore as complete.
 
 
 def meta_path() -> Path:
@@ -96,13 +103,17 @@ def remember_browser(instance: str) -> None:
         write_json(browser_marker(), {"browser": instance})
 
 
+def _cookie_key(cookie: dict) -> tuple:
+    return cookie["name"], cookie.get("domain"), cookie.get("path")
+
+
 def restorable(saved: list[dict], present: list[dict], at: float | None = None) -> list[dict]:
     """저장본 중 아직 유효하고 브라우저에 없는 쿠키. 브라우저를 껐다 켜면 사라지는 세션 쿠키를 되살린다."""
     at = time.time() if at is None else at
-    have = {(c["name"], c.get("domain"), c.get("path")) for c in present if c.get("partitionKey") is None}
+    have = {_cookie_key(c) for c in present if c.get("partitionKey") is None}
     out = []
     for c in saved:
-        if c.get("partitionKey") is not None or (c.get("name"), c.get("domain"), c.get("path")) in have:
+        if c.get("partitionKey") is not None or _cookie_key(c) in have:
             continue
         expires = c.get("expires", -1)
         if expires not in (-1, None) and expires <= at:
@@ -114,19 +125,28 @@ def restorable(saved: list[dict], present: list[dict], at: float | None = None) 
     return out
 
 
-def _restore_locked(context) -> int:
+@dataclass(frozen=True)
+class RestoreAttempt:
+    applied: int = 0
+    failed: int = 0
+
+
+def _restore_locked(context) -> RestoreAttempt:
     saved = vault.read_cookies(service_registry.load().values())
-    if not saved:
-        return 0
-    todo = restorable(saved, context.cookies())
-    done = 0
+    if not saved.cookies:
+        return RestoreAttempt(failed=saved.unread_snapshots)
+    todo = restorable(saved.cookies, context.cookies())
+    added = []
     for cookie in todo:  # 하나가 거부돼도 나머지는 넣는다
         try:
             context.add_cookies([cookie])
-            done += 1
+            added.append(cookie)
         except Exception:
             pass
-    return done
+    # Verify the browser kept the cookies, not just that its API returned.
+    received = {_cookie_key(c): c.get("value") for c in context.cookies() if c.get("partitionKey") is None} if added else {}
+    done = sum(received.get(_cookie_key(c)) == c["value"] for c in added)
+    return RestoreAttempt(done, len(todo) - done + saved.unread_snapshots)
 
 
 def restore_state(context) -> int:
@@ -134,46 +154,97 @@ def restore_state(context) -> int:
         return 0
     try:
         with profile_lock("session-vault"):
-            return _restore_locked(context)
-    except (LockUnavailable, vault.VaultUnavailable, OSError):
+            return _restore_locked(context).applied
+    except (LockUnavailable, vault.VaultUnavailable, OSError, PlaywrightError):
         return 0
 
 
-def restore_browser(context, *, started: bool, instance: str) -> bool:
-    """Restore once per browser. Serialize the check, cookie import and marker."""
+def restore_browser(context, *, started: bool, instance: str) -> str:
+    """Mark this browser only after all outstanding imports succeeded."""
     if vault.policy() != "enabled":
-        return True
+        return "ok"
     if not instance:
-        return False
+        return "vault_unavailable"
     try:
         with profile_lock("session-vault"):
             seen = seen_browser()
             if seen == instance:
-                return True
+                return "ok"
             if needs_restore(started, instance, seen):
                 if vault.status() != "ready":
-                    return False
-                _restore_locked(context)
+                    return "vault_unavailable"
+                attempt = _restore_locked(context)
+                if attempt.failed:
+                    return "restore_incomplete"
                 remember_browser(instance)
-            return True
-    except (LockUnavailable, vault.VaultUnavailable, OSError):
-        return False
+            return "ok"
+    except (LockUnavailable, vault.VaultUnavailable, OSError, PlaywrightError):
+        return "vault_unavailable"
 
 
-def mark(service: Service, **fields) -> None:
+def _read_metadata() -> dict:
     meta = read_json(meta_path(), {})
-    meta.setdefault(service.name, {}).update(fields)
+    if not isinstance(meta, dict) or any(not isinstance(record, dict) for record in meta.values()):
+        raise OSError("invalid session metadata")
+    return meta
+
+
+def _mark_locked(meta: dict, service: Service, **fields) -> None:
+    previous = meta.get(service.name, {})
+    meta[service.name] = {**previous, **fields, "_revision": uuid4().hex}
     write_json(meta_path(), meta)
 
 
-def record_verified(context, service: Service, registry) -> int:
-    if service.name == "custom" or service not in registry:
-        return 0
-    recorded_at = now()
-    previous = read_json(meta_path(), {}).get(service.name, {})
-    mark(service, logged_in_at=previous.get("logged_in_at") or recorded_at,
-         last_ok=recorded_at, status="ok", verified_by="account-control")
-    return save_state(context, service)
+def mark(service: Service, **fields) -> None:
+    with profile_lock("session-vault"):
+        _mark_locked(_read_metadata(), service, **fields)
+
+
+@dataclass(frozen=True)
+class SessionObservation:
+    state: bool | None
+    reason: str = ""
+    saved: int = 0
+    logged_in_at: str | None = None
+
+
+def _current_browser(instance: str) -> bool:
+    return not instance or browser.is_current(instance)
+
+
+def _state_token(meta: dict, service: Service) -> tuple:
+    row = meta.get(service.name, {})
+    return row.get("_revision"), vault.revocation_token(service)
+
+
+def observe(context, service: Service, *, instance: str = "", save_verified: bool = False) -> SessionObservation:
+    """Verify outside the write lock, then commit only an observation that is still current."""
+    try:
+        with profile_lock("session-vault"):
+            if not _current_browser(instance):
+                return SessionObservation(None, "state_changed")
+            token = _state_token(_read_metadata(), service)
+        state, reason = probe(context, service)
+        with profile_lock("session-vault"):
+            meta = _read_metadata()
+            if token != _state_token(meta, service) or not _current_browser(instance):
+                return SessionObservation(None, "state_changed")
+            previous_login = meta.get(service.name, {}).get("logged_in_at")
+            if not save_verified or state is not True:
+                return SessionObservation(state, reason, logged_in_at=previous_login)
+            saved = 0
+            if vault.policy() == "enabled":
+                cookies = owned(context.cookies(), [service])
+                if not _current_browser(instance):
+                    return SessionObservation(None, "state_changed")
+                saved = vault.write_cookies(service, cookies)
+            recorded_at = now()
+            login_at = previous_login or recorded_at
+            _mark_locked(meta, service, logged_in_at=login_at,
+                         last_ok=recorded_at, status="ok", verified_by="account-control")
+            return SessionObservation(True, saved=saved, logged_in_at=login_at)
+    except (LockUnavailable, vault.VaultUnavailable, OSError, PlaywrightError):
+        return SessionObservation(None, "state_unavailable")
 
 
 # ---------------------------------------------------------------- 상태 확인
@@ -307,19 +378,35 @@ def why(reason: str) -> dict:
     return {"reason": reason, **({"hint": hint} if hint else {})}
 
 
-def keepalive(context, services: list[Service]) -> list[dict]:
+def keepalive(context, services: list[Service], *, instance: str = "") -> list[dict]:
     """로그인해 둔 서비스를 한 번씩 방문해 세션을 연장하고 결과를 기록한다."""
-    meta = read_json(meta_path(), {})
+    meta = _read_metadata()
     out = []
     for service in services:
         if not meta.get(service.name, {}).get("logged_in_at"):
             continue
-        state, reason = probe(context, service, click=True)
-        status = {True: "ok", False: "expired", None: "unknown"}[state]
-        fields = {"last_check": now(), "status": status}
-        if state:
-            fields["last_ok"] = now()
-        mark(service, **fields)
+        reason, status = "state_unavailable", "unknown"
+        try:
+            # Unlike a plain probe, a renewal may click a signed-in control.
+            # Do not let logout interleave with this action or its bookkeeping.
+            with profile_lock("session-vault"):
+                current = _read_metadata()
+                if not current.get(service.name, {}).get("logged_in_at"):
+                    continue
+                if not _current_browser(instance):
+                    reason = "state_changed"
+                else:
+                    state, reason = probe(context, service, click=True)
+                    if not _current_browser(instance):
+                        reason = "state_changed"
+                    else:
+                        status = {True: "ok", False: "expired", None: "unknown"}[state]
+                        fields = {"last_check": now(), "status": status}
+                        if state is True:
+                            fields["last_ok"] = now()
+                        _mark_locked(current, service, **fields)
+        except (LockUnavailable, OSError, PlaywrightError):
+            reason, status = "state_unavailable", "unknown"
         out.append({"service": service.name, "label": service.label, "status": status, **why(reason)})
     return out
 
@@ -463,7 +550,7 @@ def _shot(page, full: bool = False) -> bytes:
 
 
 def login(context, service: Service, emit, timeout: float = 180,
-          force: bool = False, all_services=None) -> int:
+          force: bool = False, *, instance: str = "") -> int:
     """QR을 띄우고 로그인될 때까지 기다린다. 0 성공, 2 시간 초과, 3 검증 못 함, 1 오류."""
     base = {"service": service.name}
     if not qr_entry_allowed(service):
@@ -473,11 +560,10 @@ def login(context, service: Service, emit, timeout: float = 180,
     tabs = None
     try:
         if not force:
-            state, reason = probe(context, service)
-            if reason in LOGIN_STOPS:
-                raise _LoginHalt(reason)
-            if state is True:
-                record_verified(context, service, all_services or [service])
+            checked = observe(context, service, instance=instance, save_verified=True)
+            if checked.reason in LOGIN_STOPS:
+                raise _LoginHalt(checked.reason)
+            if checked.state is True:
                 emit("already_logged_in", verified=True, **base)
                 return 0
 
@@ -497,15 +583,13 @@ def login(context, service: Service, emit, timeout: float = 180,
             login_page = service.on_login_page(active.url)
             away = away + 1 if _https_origin(active.url) == check_origin and not login_page else 0
             if away >= 2:
-                verified, reason = probe(context, service)
-                if reason in LOGIN_STOPS:
-                    raise _LoginHalt(reason)
-                if verified is True:
-                    record_verified(context, service, all_services or [service])
+                checked = observe(context, service, instance=instance, save_verified=True)
+                if checked.reason in LOGIN_STOPS:
+                    raise _LoginHalt(checked.reason)
+                if checked.state is True:
                     emit("logged_in", verified=True, **base)
                     return 0
                 if away >= 8:
-                    mark(service, status="unknown")
                     emit("unverified", reason="unverified", **base)
                     return 3
             if not login_page:
@@ -589,15 +673,17 @@ def login(context, service: Service, emit, timeout: float = 180,
 
 # ---------------------------------------------------------------- 로컬 로그아웃
 
-def logout(context, service: Service, all_services) -> None:
+def logout(context, service: Service, all_services, *, instance: str = "") -> None:
     """이 브라우저에서 해당 서비스 쿠키를 지운다. (서비스 쪽 다른 기기 로그인은 그대로다)"""
     # Invalidate before clearing even if the keyring is disabled or locked.
     # Restore holds this same lock through the browser's add_cookies call.
     with profile_lock("session-vault"):
+        if not _current_browser(instance):
+            raise LockUnavailable("브라우저가 바뀌었습니다.")
         vault.invalidate(service)
         for domain in {c["domain"] for c in owned(context.cookies(), [service])}:
             context.clear_cookies(domain=domain)
-        meta = read_json(meta_path(), {})
+        meta = _read_metadata()
         for alias in all_services:
             if vault.scope_overlaps(service, alias):
                 meta.pop(alias.name, None)

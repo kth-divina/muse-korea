@@ -163,7 +163,8 @@ def test_unverified_redirect_is_not_success_and_does_not_back_up(naver, monkeypa
     monkeypatch.setattr(flow.qr, "find_qr", lambda _: None)
     monkeypatch.setattr(flow.time, "sleep", lambda *_: None)
     events, saves = [], []
-    monkeypatch.setattr(flow, "save_state", lambda *_: saves.append("snapshot"))
+    monkeypatch.setenv("MUSE_KR_SESSION_VAULT", "1")
+    monkeypatch.setattr(flow.vault, "write_cookies", lambda *_: saves.append("snapshot"))
     def emit(event, **_):
         events.append(event)
 
@@ -183,7 +184,8 @@ def test_status_check_does_not_overwrite_vault_for_an_unverified_session(naver, 
 
     monkeypatch.setattr(cli, "_session", fake_session)
     writes = []
-    monkeypatch.setattr(flow, "save_state", lambda *_: writes.append("snapshot"))
+    monkeypatch.setenv("MUSE_KR_SESSION_VAULT", "1")
+    monkeypatch.setattr(flow.vault, "write_cookies", lambda *_: writes.append("snapshot"))
     assert cli.main(["status", "naver", "--save-verified", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)[0]["status"] == "unknown"
     assert not writes
@@ -241,11 +243,13 @@ def test_manual_verified_status_only_backs_up_requested_service(naver, capsys, m
 
     writes = []
     monkeypatch.setattr(cli, "_session", fake_session)
-    def save(_ctx, service):
+    monkeypatch.setenv("MUSE_KR_SESSION_VAULT", "1")
+    monkeypatch.setattr(Context, "cookies", lambda _: [], raising=False)
+    def save(service, _cookies):
         writes.append(service.name)
         return 1
 
-    monkeypatch.setattr(flow, "save_state", save)
+    monkeypatch.setattr(flow.vault, "write_cookies", save)
 
     assert cli.main(["status", "naver", "--save-verified", "--json"]) == 0
     row = json.loads(capsys.readouterr().out)[0]

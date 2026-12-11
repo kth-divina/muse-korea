@@ -9,6 +9,7 @@ import re
 import sys
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -127,6 +128,16 @@ def _stamp(marker: dict, scope: tuple[str, ...]) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+def revocation_token(service: Service) -> tuple[tuple[str, str], ...]:
+    """Read this cookie scope's logout revision without creating a marker."""
+    marker = _marker(create=False)
+    if marker is None:
+        return ()
+    scope = _domains(service)
+    return tuple(sorted((domain, token) for domain, token in marker["domains"].items()
+                        if any(_overlap(domain, owned) for owned in scope)))
+
+
 def invalidate(service: Service) -> None:
     """Revoke overlapping cookie scopes, even when the keyring is locked.
 
@@ -160,44 +171,63 @@ def _service_cookies(cookies, scope: tuple[str, ...]) -> list[dict]:
     return out
 
 
-def read_cookies(services) -> list[dict]:
+@dataclass(frozen=True)
+class VaultRead:
+    cookies: list[dict]
+    unread_snapshots: int = 0
+
+
+def read_cookies(services) -> VaultRead:
     """Read each registered service's independent, current snapshot under the profile lock."""
     if policy() != "enabled":
-        return []
+        return VaultRead([])
     marker = _marker(create=False)
     if marker is None:
-        return []
+        return VaultRead([])
     collected = {}
+    unread = 0
     try:
         with _collection() as collection:
             for service in services:
                 scope = _scope(service)
                 if not scope:
                     continue
-                items = list(collection.search_items(_attributes(service)))
-                if len(items) != 1 or items[0].is_locked():
-                    continue
                 try:
+                    items = list(collection.search_items(_attributes(service)))
+                    if not items:
+                        continue
+                    if len(items) != 1 or items[0].is_locked():
+                        unread += 1
+                        continue
                     raw = items[0].get_secret()
                     if len(raw) > MAX_BYTES:
+                        unread += 1
                         continue
                     snapshot = json.loads(raw)
                     saved_at = snapshot["saved_at"]
-                    if type(saved_at) not in (int, float) or not 0 <= time.time() - saved_at <= MAX_AGE:
+                    if type(saved_at) not in (int, float):
+                        unread += 1
+                        continue
+                    if not 0 <= time.time() - saved_at <= MAX_AGE:
                         continue
                     if snapshot["stamp"] != _stamp(marker, scope):
                         continue
-                    for cookie in _service_cookies(snapshot["cookies"], scope):
+                    cookies = snapshot["cookies"]
+                    safe = _service_cookies(cookies, scope)
+                    if not isinstance(cookies, list) or len(safe) != len(cookies):
+                        unread += 1
+                    for cookie in safe:
                         key = (cookie["name"], cookie["domain"], cookie["path"])
                         if key not in collected or collected[key][0] < saved_at:
                             collected[key] = (saved_at, cookie)
-                except (ValueError, TypeError, KeyError):
-                    continue
+                except Exception:
+                    # An unreadable service cannot make other valid snapshots disappear.
+                    unread += 1
     except VaultUnavailable:
         raise
     except Exception:
         raise VaultUnavailable("unavailable") from None
-    return [cookie for _, cookie in collected.values()]
+    return VaultRead([cookie for _, cookie in collected.values()], unread)
 
 
 def write_cookies(service: Service, cookies: list[dict]) -> int:

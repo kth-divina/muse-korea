@@ -36,14 +36,17 @@ def _session(args):
     return browser.session(headless=True if getattr(args, "headless", False) else None)
 
 
-def _prepare(context, info, emit=None) -> None:
+def _prepare(context, info, emit=None) -> str | None:
     if emit and info.get("warning"):
         emit("info", reason="browser_note")
     if info.get("external") or vault.policy() != "enabled":
-        return
-    restored = flow.restore_browser(context, started=bool(info.get("started")), instance=info.get("instance", ""))
-    if not restored and emit:
-        emit("info", reason="vault_unavailable")
+        return None
+    result = flow.restore_browser(context, started=bool(info.get("started")), instance=info.get("instance") or "")
+    if result == "ok":
+        return None
+    if emit:
+        emit("info", reason=result)
+    return result
 
 
 # ---------------------------------------------------------------- login / wait
@@ -137,7 +140,7 @@ def cmd_login(args) -> int:
                 return 1
             _prepare(context, info, emit)
             return flow.login(context, service, emit, timeout=args.timeout, force=args.force,
-                              all_services=list(registry.values()))
+                              instance=info.get("instance") or "")
     except LockUnavailable:
         emit("error", service=service.name, reason="login_busy")
         return 1
@@ -193,14 +196,17 @@ def cmd_status(args) -> int:
             rows.append(row)
     else:
         with _session(args) as (context, info):
-            _prepare(context, info)
+            restore_status = _prepare(context, info)
             for n in names:
-                state, reason = flow.probe(context, registry[n])
-                status = {True: "ok", False: "logged_out", None: "unknown"}[state]
+                checked = flow.observe(context, registry[n], instance=info.get("instance") or "",
+                                       save_verified=args.save_verified)
+                status = {True: "ok", False: "logged_out", None: "unknown"}[checked.state]
                 row = {"service": n, "label": registry[n].label, "status": status,
-                       "logged_in_at": meta.get(n, {}).get("logged_in_at"), **flow.why(reason)}
+                       "logged_in_at": checked.logged_in_at, **flow.why(checked.reason)}
                 if args.save_verified:
-                    row["vault_saved"] = state is True and flow.record_verified(context, registry[n], registry.values()) > 0
+                    row["vault_saved"] = checked.saved > 0
+                if restore_status:
+                    row["restore_status"] = restore_status
                 rows.append(row)
     if _json_mode(args):
         _print(rows)
@@ -208,6 +214,8 @@ def cmd_status(args) -> int:
         words = {"ok": "로그인됨", "logged_out": "로그아웃됨", "expired": "만료됨", "unknown": "확인 불가", "never": "기록 없음"}
         for row in rows:
             hint = f" - {row['hint']}" if row.get("hint") else ""
+            if row.get("restore_status"):
+                hint += f" - {flow.HINTS[row['restore_status']]}"
             saved = (" - 키링 백업 저장" if row["vault_saved"] else " - 키링 백업 없음") if "vault_saved" in row else ""
             print(f"{row['label']:6} {words.get(row.get('status'), row.get('status'))}{hint}{saved}")
     return 0
@@ -216,9 +224,12 @@ def cmd_status(args) -> int:
 def _keepalive_once(args) -> int:
     registry = list(services.load().values())
     with _session(args) as (context, info):
-        _prepare(context, info)
-        rows = flow.keepalive(context, registry)
-    print(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "results": rows}, ensure_ascii=False), flush=True)
+        restore_status = _prepare(context, info)
+        rows = flow.keepalive(context, registry, instance=info.get("instance") or "")
+    summary = {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "results": rows}
+    if restore_status:
+        summary["restore_status"] = restore_status
+    print(json.dumps(summary, ensure_ascii=False), flush=True)
     return 4 if any(r["status"] == "expired" for r in rows) else 0  # 4: 다시 로그인할 서비스가 있다
 
 
@@ -260,8 +271,8 @@ def cmd_logout(args) -> int:
         return 1
     with _session(args) as (context, _info):
         try:
-            flow.logout(context, service, list(registry.values()))
-        except (LockUnavailable, vault.VaultUnavailable, OSError):
+            flow.logout(context, service, list(registry.values()), instance=_info.get("instance") or "")
+        except (LockUnavailable, vault.VaultUnavailable, flow.PlaywrightError, OSError):
             raise browser.BrowserError("세션을 안전하게 해제하지 못했습니다. 브라우저에서 로그아웃 상태를 직접 확인하세요.") from None
     print(f"{service.label}: 이 브라우저의 로그인 정보를 지웠습니다.")
     return 0
@@ -271,7 +282,9 @@ def cmd_browser(args) -> int:
     if args.action == "start":
         info = browser.start(headless=True if args.headless else None)
         with browser.session() as (context, seen):
-            _prepare(context, {**seen, "started": info.get("started")})
+            restore_status = _prepare(context, {**seen, "started": info.get("started")})
+        if restore_status:
+            info["restore_status"] = restore_status
         _print(info)
     elif args.action == "stop":
         if browser.stop():

@@ -200,15 +200,33 @@ def test_service_verification_does_not_refresh_another_services_backup(collectio
     context = CookieContext([DUMMY, kakao_cookie])
     tick = [100_000]
     monkeypatch.setattr(vault.time, "time", lambda: tick[0])
-    assert flow.record_verified(context, registry["kakao"], registry.values()) == 1
+    monkeypatch.setattr(flow, "probe", lambda *_: (True, ""))
+    assert flow.observe(context, registry["kakao"], save_verified=True).saved == 1
     original = next(iter(collection.items.values())).secret
     tick[0] += vault.MAX_AGE + 1
-    assert flow.record_verified(context, registry["naver"], registry.values()) == 1
+    assert flow.observe(context, registry["naver"], save_verified=True).saved == 1
     assert len(collection.items) == 2
     assert original in [item.secret for item in collection.items.values()]
     restored = CookieContext()
     assert flow.restore_state(restored) == 1
     assert restored.cookies() == [DUMMY]
+
+
+def test_single_locked_keyring_item_can_retry_without_replacing_other_cookies(collection, monkeypatch):
+    registry = services.load()
+    kakao = {**DUMMY, "name": "kakao-fixture", "domain": ".kakao.com"}
+    context = CookieContext([DUMMY, kakao])
+    assert flow.save_state(context, registry["naver"]) == 1
+    assert flow.save_state(context, registry["kakao"]) == 1
+    locked = next(item for attributes, item in collection.items.items() if ("service", "kakao") in attributes)
+    monkeypatch.setattr(locked, "is_locked", lambda: True)
+    restarted = CookieContext()
+    assert flow.restore_browser(restarted, started=True, instance="locked-case") == "restore_incomplete"
+    assert restarted.cookies() == [DUMMY]
+    assert flow.seen_browser() is None
+    monkeypatch.setattr(locked, "is_locked", lambda: False)
+    assert flow.restore_browser(restarted, started=False, instance="locked-case") == "ok"
+    assert restarted.cookies() == [DUMMY, kakao]
 
 
 def test_logout_invalidates_alias_but_leaves_unrelated_backup(collection):
