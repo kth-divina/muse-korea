@@ -5,6 +5,7 @@ import hashlib
 import re
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import qr, services as service_registry, vault
 from .browser import keep_one_tab
@@ -21,7 +22,10 @@ HINTS = {
                "muse-kr 은 차단을 우회하지 않습니다. 다른 네트워크의 컴퓨터에서 쓰거나, 이 환경에서는 이 서비스를 쓸 수 없다고 사용자에게 알리세요.",
     "network_changed": "서비스가 접속 네트워크가 바뀐 것을 감지했습니다. 나가는 IP가 요청마다 달라지는 프록시 환경(VM)에서 생깁니다. "
                        "muse-kr 로는 해결할 수 없습니다. 사용자가 열린 브라우저에서 직접 화면을 확인하도록 안내하세요.",
-    "not_ready": "페이지가 다 그려지지 않아 판단하지 못했습니다. 잠시 뒤 다시 확인하세요.",
+    "not_ready": "페이지가 다 그려지지 않아 판단하지 못했습니다.",
+    "unverified": "공식 확인 화면에서 로그인 증거를 찾지 못했습니다.",
+    "unexpected_origin": "설정한 서비스의 확인 주소로 열리지 않았습니다.",
+    "no_response": "정상적인 페이지 응답을 확인하지 못했습니다.",
     "error": "페이지를 열지 못했습니다. 네트워크 연결을 확인하세요.",
 }
 
@@ -55,11 +59,13 @@ def owned(cookies: list[dict], services) -> list[dict]:
     return [c for c in cookies if any(s.owns(c.get("domain", "")) for s in services)]
 
 
-def save_state(context, services) -> int:
+def save_state(context, services, *, required_service: Service | None = None) -> int:
     if vault.policy() != "enabled":
         return 0
     generation = vault.ensure_generation()
     cookies = owned(context.cookies(), services)
+    if required_service is not None and not owned(cookies, [required_service]):
+        return 0
     return len(cookies) if vault.write_cookies(cookies, generation) else 0
 
 
@@ -116,40 +122,97 @@ def mark(service: Service, **fields) -> None:
     write_json(meta_path(), meta)
 
 
+def _verified_services(registry):
+    meta = read_json(meta_path(), {})
+    return [service for service in registry
+            if meta.get(service.name, {}).get("verified_by") == "account-control"
+            and meta[service.name].get("status") == "ok"]
+
+
+def record_verified(context, service: Service, registry) -> int:
+    recorded_at = now()
+    previous = read_json(meta_path(), {}).get(service.name, {})
+    mark(service, logged_in_at=previous.get("logged_in_at") or recorded_at,
+         last_ok=recorded_at, status="ok", verified_by="account-control")
+    return save_state(context, _verified_services(registry), required_service=service)
+
+
 # ---------------------------------------------------------------- 상태 확인
 
+def _https_origin(url: str):
+    try:
+        parts = urlsplit(url)
+        if parts.scheme == "https" and parts.hostname and parts.username is None and parts.password is None:
+            return parts.hostname, parts.port or 443
+    except ValueError:
+        pass
+    return None
+
+
+def _visible(locator) -> bool:
+    return any(locator.nth(i).is_visible() for i in range(locator.count()))
+
+
+def _authentication_signal(page, service: Service) -> bool:
+    if service.name == "custom":
+        return False  # An arbitrary destination from --url has no verified account rule.
+    if service.in_selector and _visible(page.locator(service.in_selector)):
+        return True
+    labels = (service.in_text,) if service.in_text else ("로그아웃", "로그 아웃", "Log out", "Logout", "Sign out")
+    return any(_visible(page.get_by_role(role, name=label, exact=True))
+               for label in labels for role in ("link", "button", "menuitem"))
+
+
 def probe(context, service: Service, click: bool = False) -> tuple[bool | None, str]:
-    """(상태, 이유). 상태는 로그인이면 True, 아니면 False, 판단할 수 없으면 None 이고 그때 이유가 붙는다."""
+    """Confirm only with positive, visible evidence on the expected HTTPS origin."""
+    origin = _https_origin(service.check_url)
+    if origin is None:
+        return None, "unexpected_origin"
     page = context.new_page()
     try:
         response = page.goto(service.check_url, wait_until="domcontentloaded", timeout=30000)
-        page.wait_for_timeout(2500)  # 스크립트로 튕기는 사이트를 기다린다
-        status = response.status if response is not None else 0
-        if status >= 400:
+        page.wait_for_timeout(2500)
+        if response is None:
+            return None, "no_response"
+        status = response.status
+        if not 200 <= status < 300:
             return None, "blocked" if refused(status) else f"http_{status}"
-        if service.on_login_page(page.url):
-            return False, ""
-        if refused(0, page.inner_text("body")):
-            return None, "blocked"
-        if service.ready_text:  # 늦게 그려지는 화면은 기준 글자가 보일 때까지 기다린다
-            deadline = time.time() + 8
-            while service.ready_text not in page.inner_text("body"):
-                if time.time() >= deadline:
+
+        deadline = time.monotonic() + 8
+        while True:
+            observed_origin = _https_origin(page.url)
+            if observed_origin in (origin, _https_origin(service.login_url)) and service.on_login_page(page.url):
+                return False, ""
+            if observed_origin != origin:
+                return None, "unexpected_origin"
+            body = page.inner_text("body", timeout=2500)
+            if refused(0, body):
+                return None, "blocked"
+            if service.ready_text and service.ready_text not in body:
+                if time.monotonic() >= deadline:
                     return None, "not_ready"
                 page.wait_for_timeout(400)
-        if service.out_selector and page.locator(service.out_selector).count():
-            return False, ""
-        if click:
-            for text in service.keepalive_click:
-                _click(page, text, wait=0)
-        if service.in_text:
-            return service.in_text in page.inner_text("body"), ""
-        return True, ""
+                continue
+            if service.out_selector and _visible(page.locator(service.out_selector)):
+                return False, ""
+            if not _authentication_signal(page, service):
+                return None, "unverified"
+            if _https_origin(page.url) != origin or service.on_login_page(page.url):
+                return None, "unexpected_origin"
+            if click:
+                for text in service.keepalive_click:
+                    if _https_origin(page.url) != origin or service.on_login_page(page.url):
+                        return None, "unexpected_origin"
+                    _click(page, text, wait=0)
+            return True, ""
     except Exception:
         return None, "error"
     finally:
-        keep_one_tab(context, page)
-        page.close()
+        try:
+            keep_one_tab(context, page)
+            page.close()
+        except Exception:
+            pass
 
 
 def check(context, service: Service, click: bool = False):
@@ -243,8 +306,7 @@ def login(context, service: Service, emit, timeout: float = 180,
     base = {"service": service.name}
 
     if not force and service.name != "custom" and check(context, service):
-        mark(service, logged_in_at=read_json(meta_path(), {}).get(service.name, {}).get("logged_in_at") or now(),
-             last_ok=now(), status="ok")
+        record_verified(context, service, all_services or [service])
         emit("already_logged_in", **base)
         return 0
 
@@ -270,14 +332,19 @@ def login(context, service: Service, emit, timeout: float = 180,
             active = _newest(context, known, active)
 
             url = active.url
-            away = away + 1 if (url.startswith("http") and not service.on_login_page(url)) else 0
+            check_origin = _https_origin(service.check_url)
+            away = away + 1 if (check_origin is not None and _https_origin(url) == check_origin
+                                and not service.on_login_page(url)) else 0
             if away >= 2:
-                verified = True if service.name == "custom" else check(context, service)
-                if verified or away >= 8:
-                    mark(service, logged_in_at=now(), last_ok=now(), status="ok" if verified else "unknown")
-                    save_state(context, all_services or [service])
-                    emit("logged_in", verified=bool(verified), **base)
-                    return 0 if verified else 3
+                verified = check(context, service) if service.name != "custom" else None
+                if verified is True or service.name == "custom" or away >= 8:
+                    if verified is True:
+                        record_verified(context, service, all_services or [service])
+                        emit("logged_in", verified=True, **base)
+                        return 0
+                    mark(service, status="unknown")
+                    emit("unverified", reason="unverified", **base)
+                    return 3
 
             try:
                 png = _shot(active)
@@ -344,4 +411,4 @@ def logout(context, service: Service, all_services) -> None:
     meta = read_json(meta_path(), {})
     meta.pop(service.name, None)
     write_json(meta_path(), meta)
-    save_state(context, all_services)
+    save_state(context, _verified_services(all_services))

@@ -13,7 +13,7 @@ from pathlib import Path
 from . import __version__, browser, cron, flow, services, skill, vault
 from .core import Emitter, LOGIN_EVENTS, home, read_json, subdir, valid_event_service, write_private
 
-TERMINAL = {"logged_in", "already_logged_in", "timeout", "error"}
+TERMINAL = {"logged_in", "already_logged_in", "timeout", "error", "unverified"}
 
 
 def _json_mode(args) -> bool:
@@ -111,7 +111,7 @@ def _follow(name: str, timeout: float, as_json: bool) -> int:
                 return 0
             if last["event"] == "logged_in":
                 return 0 if last.get("verified", True) else 3
-            return {"already_logged_in": 0, "timeout": 2, "error": 1}[last["event"]]
+            return {"already_logged_in": 0, "timeout": 2, "error": 1, "unverified": 3}[last["event"]]
         if not _worker_alive(name):
             out("error", service=name, reason="not_running")
             return 1
@@ -182,6 +182,8 @@ def cmd_services(args) -> int:
 def cmd_status(args) -> int:
     registry = services.load()
     meta = read_json(flow.meta_path(), {})
+    if args.save_verified and (args.offline or len(args.services) != 1):
+        raise SystemExit("--save-verified는 온라인으로 이름을 지정한 서비스 한 곳에만 쓸 수 있습니다.")
     names = args.services or [n for n in registry if meta.get(n)] or list(registry)
     unknown = [n for n in names if n not in registry]
     if unknown:
@@ -195,16 +197,19 @@ def cmd_status(args) -> int:
             for n in names:
                 state, reason = flow.probe(context, registry[n])
                 status = {True: "ok", False: "logged_out", None: "unknown"}[state]
-                rows.append({"service": n, "label": registry[n].label, "status": status,
-                             "logged_in_at": meta.get(n, {}).get("logged_in_at"), **flow.why(reason)})
-            flow.save_state(context, list(registry.values()))  # 강제 종료에 대비해 볼 때마다 저장해 둔다
+                row = {"service": n, "label": registry[n].label, "status": status,
+                       "logged_in_at": meta.get(n, {}).get("logged_in_at"), **flow.why(reason)}
+                if args.save_verified:
+                    row["vault_saved"] = state is True and flow.record_verified(context, registry[n], registry.values()) > 0
+                rows.append(row)
     if _json_mode(args):
         _print(rows)
     else:
         words = {"ok": "로그인됨", "logged_out": "로그아웃됨", "expired": "만료됨", "unknown": "확인 불가", "never": "기록 없음"}
         for row in rows:
             hint = f" - {row['hint']}" if row.get("hint") else ""
-            print(f"{row['label']:6} {words.get(row.get('status'), row.get('status'))}{hint}")
+            saved = (" - 키링 백업 저장" if row["vault_saved"] else " - 키링 백업 없음") if "vault_saved" in row else ""
+            print(f"{row['label']:6} {words.get(row.get('status'), row.get('status'))}{hint}{saved}")
     return 0
 
 
@@ -213,7 +218,6 @@ def _keepalive_once(args) -> int:
     with _session(args) as (context, info):
         _prepare(context, info)
         rows = flow.keepalive(context, registry)
-        flow.save_state(context, registry)
     print(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "results": rows}, ensure_ascii=False), flush=True)
     return 4 if any(r["status"] == "expired" for r in rows) else 0  # 4: 다시 로그인할 서비스가 있다
 
@@ -265,10 +269,6 @@ def cmd_browser(args) -> int:
             _prepare(context, {**seen, "started": info.get("started")})
         _print(info)
     elif args.action == "stop":
-        if not browser.external_endpoint() and browser.status().get("running"):
-            with browser.session() as (context, seen):
-                _prepare(context, seen)
-                flow.save_state(context, list(services.load().values()))
         print("브라우저를 종료했습니다." if browser.stop() else "실행 중인 브라우저가 없습니다.")
     else:
         _print(browser.status())
@@ -390,6 +390,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = add("status", cmd_status, "로그인 상태 확인")
     p.add_argument("services", nargs="*")
     p.add_argument("--offline", action="store_true", help="브라우저를 열지 않고 마지막 기록만 본다")
+    p.add_argument("--save-verified", action="store_true", help="로그인 증거를 확인한 서비스 한 곳만 키링에 백업")
 
     p = add("keepalive", cmd_keepalive, "로그인해 둔 서비스를 방문해 세션을 연장한다")
     p.add_argument("--loop", action="store_true", help="계속 실행하며 주기적으로 반복")

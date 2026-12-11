@@ -63,7 +63,7 @@ def now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S%z")
 
 
-LOGIN_EVENTS = frozenset({"qr", "screen", "logged_in", "already_logged_in", "timeout", "error", "pending", "info"})
+LOGIN_EVENTS = frozenset({"qr", "screen", "logged_in", "already_logged_in", "timeout", "error", "pending", "info", "unverified"})
 LOGIN_MESSAGES = {
     "blocked": "서비스가 이 컴퓨터의 접속을 거부했습니다. 우회하거나 다시 시도하지 마세요.",
     "network_changed": "서비스가 접속 네트워크가 바뀐 것을 감지했습니다.",
@@ -76,6 +76,7 @@ LOGIN_MESSAGES = {
     "browser_error": "브라우저를 시작하거나 연결하지 못했습니다. doctor에서 확인하세요.",
     "login_error": "로그인 작업을 마치지 못했습니다. 브라우저에서 확인하세요.",
     "not_running": "로그인 작업이 실행 중이 아닙니다.",
+    "unverified": "로그인 성공을 검증하지 못했습니다. 세션 백업을 만들지 않았습니다.",
 }
 
 
@@ -85,6 +86,8 @@ def valid_event_service(value) -> bool:
 
 def _login_status(event: str, fields: dict) -> dict:
     """Serialize only status: never admit arbitrary text, HTML, URLs or image data."""
+    if event == "logged_in" and fields.get("verified") is not True:
+        event, fields = "unverified", {**fields, "reason": "unverified"}
     record = {"event": event if event in LOGIN_EVENTS else "error"}
     service = fields.get("service")
     if valid_event_service(service):
@@ -149,6 +152,6 @@ def _human(r: dict) -> str:
         return prefix + "시간 안에 로그인이 완료되지 않았습니다."
     if kind == "pending":
         return prefix + "아직 변화가 없습니다."
-    if kind in ("error", "info"):
+    if kind in ("error", "info", "unverified"):
         return prefix + r["message"] if r.get("message") else ""
     return ""

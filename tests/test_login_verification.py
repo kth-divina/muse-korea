@@ -1,0 +1,166 @@
+"""Account verification must fail closed without an authenticated page signal."""
+
+import json
+from contextlib import contextmanager
+from types import SimpleNamespace
+
+import pytest
+
+from muse_korea import cli, flow, services
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    monkeypatch.setenv("MUSE_KR_HOME", str(tmp_path))
+    monkeypatch.setattr(flow, "keep_one_tab", lambda *_: None)
+
+
+class Locator:
+    def __init__(self, visible=()):
+        self.visible = visible
+
+    def count(self):
+        return len(self.visible)
+
+    def nth(self, index):
+        return Locator((self.visible[index],))
+
+    def is_visible(self):
+        return bool(self.visible and self.visible[0])
+
+
+class Page:
+    def __init__(self, url, body="", controls=None, selectors=None, status=200):
+        self.url = url
+        self.body = body
+        self.controls = controls or {}
+        self.selectors = selectors or {}
+        self.response_status = status
+
+    def goto(self, *_args, **_kwargs):
+        return None if self.response_status is None else SimpleNamespace(status=self.response_status)
+
+    def inner_text(self, *_args, **_kwargs):
+        return self.body
+
+    def wait_for_timeout(self, *_):
+        pass
+
+    def get_by_role(self, role, *, name, exact):
+        assert exact
+        return Locator(self.controls.get((role, name), ()))
+
+    def locator(self, selector):
+        return Locator(self.selectors.get(selector, ()))
+
+    def is_closed(self):
+        return False
+
+    def close(self):
+        pass
+
+
+class Context:
+    def __init__(self, page):
+        self.pages = []
+        self.page = page
+
+    def new_page(self):
+        self.pages.append(self.page)
+        return self.page
+
+
+@pytest.fixture
+def naver():
+    return services.load()["naver"]
+
+
+@pytest.mark.parametrize("contents", ["neutral account response", "로그아웃은 계정 메뉴를 참고하세요"])
+def test_unmarked_account_page_stays_unknown(naver, contents):
+    assert flow.probe(Context(Page(naver.check_url, contents)), naver) == (None, "unverified")
+
+
+def test_visible_exact_logout_control_is_required(naver):
+    hit = {("link", "로그아웃"): (True,)}
+    hidden = {("link", "로그아웃"): (False,)}
+    page = Page(naver.check_url, controls=hit)
+    assert flow.probe(Context(page), naver) == (True, "")
+    assert flow.probe(Context(Page(naver.check_url, controls=hidden)), naver) == (None, "unverified")
+
+
+def test_wrong_origin_cannot_confirm_an_account(naver):
+    page = Page("https://example.invalid/account", controls={("link", "로그아웃"): (True,)})
+    assert flow.probe(Context(page), naver) == (None, "unexpected_origin")
+
+
+def test_login_redirect_path_is_not_matched_in_query(naver):
+    page = Page(naver.check_url + "&ref=https://nid.naver.com/nidlogin.login")
+    assert flow.probe(Context(page), naver) == (None, "unverified")
+    assert flow.probe(Context(Page(naver.login_url)), naver) == (False, "")
+
+
+def test_absent_response_and_access_denial_do_not_confirm_login(naver):
+    positive = {("link", "로그아웃"): (True,)}
+    assert flow.probe(Context(Page(naver.check_url, controls=positive, status=None)), naver) == (None, "no_response")
+    assert flow.probe(Context(Page(naver.check_url, controls=positive, status=403)), naver) == (None, "blocked")
+
+
+def test_unverified_redirect_is_not_success_and_does_not_back_up(monkeypatch):
+    service = services.adhoc("https://example.invalid/login")
+    context = Context(Page("https://example.invalid/account"))
+    monkeypatch.setattr(flow, "_open", lambda *_: (context.page, 200))
+    monkeypatch.setattr(flow, "_shot", lambda *_args, **_kwargs: b"stub")
+    monkeypatch.setattr(flow.qr, "find_qr", lambda _: None)
+    monkeypatch.setattr(flow.time, "sleep", lambda *_: None)
+    events, saves = [], []
+    monkeypatch.setattr(flow, "save_state", lambda *_: saves.append("snapshot"))
+    def emit(event, **_):
+        events.append(event)
+
+    assert flow.login(context, service, emit, timeout=1, force=True) == 3
+    assert events[-1] == "unverified"
+    assert "logged_in" not in events
+    assert not saves
+    history = flow.read_json(flow.meta_path(), {})
+    assert not history.get("custom", {}).get("logged_in_at")
+    assert not history.get("custom", {}).get("last_ok")
+
+
+def test_status_check_does_not_overwrite_vault_for_an_unverified_session(naver, capsys, monkeypatch):
+    @contextmanager
+    def fake_session(_):
+        yield Context(Page(naver.check_url)), {}
+
+    monkeypatch.setattr(cli, "_session", fake_session)
+    writes = []
+    monkeypatch.setattr(flow, "save_state", lambda *_: writes.append("snapshot"))
+    assert cli.main(["status", "naver", "--save-verified", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)[0]["status"] == "unknown"
+    assert not writes
+
+
+def test_manual_verified_status_only_backs_up_confirmed_services(naver, capsys, monkeypatch):
+    positive = {("link", "로그아웃"): (True,)}
+    page = Page(naver.check_url, controls=positive)
+    # A prior version's optimistic status isn't positive evidence.
+    flow.mark(services.load()["kakao"], status="ok", last_ok="legacy", logged_in_at="legacy")
+
+    @contextmanager
+    def fake_session(_):
+        yield Context(page), {}
+
+    writes = []
+    monkeypatch.setattr(cli, "_session", fake_session)
+    def save(_ctx, allowed, *, required_service):
+        assert required_service.name == "naver"
+        writes.append([s.name for s in allowed])
+        return 1
+
+    monkeypatch.setattr(flow, "save_state", save)
+
+    assert cli.main(["status", "naver", "--save-verified", "--json"]) == 0
+    row = json.loads(capsys.readouterr().out)[0]
+    assert writes == [["naver"]]
+    assert row["status"] == "ok"
+    assert row["vault_saved"] is True
+    assert flow.read_json(flow.meta_path(), {})["naver"]["verified_by"] == "account-control"

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field, fields
+from urllib.parse import urlsplit
 
 from .core import home, read_json
 
@@ -20,7 +21,8 @@ class Service:
     domains: list[str]  # 이 서비스의 쿠키 도메인 (저장·내보내기 범위)
     steps: list[str] = field(default_factory=list)  # QR 화면까지 차례로 누를 글자
     refresh: list[str] = field(default_factory=list)  # QR 만료 시 차례로 누를 글자
-    in_text: str = ""  # check_url 에 이 글자가 보여야 로그인 상태로 본다
+    in_text: str = ""  # 로그인된 상태에서만 보이는 버튼/링크의 정확한 이름
+    in_selector: str = ""  # 선택 사항: 로그인된 상태에서만 보이는 요소
     out_selector: str = ""  # check_url 에 이 요소가 있으면 로그아웃 상태로 본다
     ready_text: str = ""  # 이 글자가 보인 뒤에 판정한다 (늦게 그려지는 사이트)
     keepalive_click: list[str] = field(default_factory=list)  # 세션 연장 버튼
@@ -29,7 +31,11 @@ class Service:
     qr: bool = True
 
     def on_login_page(self, url: str) -> bool:
-        return bool(re.search(self.login_re, url or ""))
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            return False
+        return bool(re.search(self.login_re, parts._replace(query="", fragment="").geturl()))
 
     def owns(self, cookie_domain: str) -> bool:
         host = (cookie_domain or "").lstrip(".").lower()
