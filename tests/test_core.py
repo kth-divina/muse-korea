@@ -17,6 +17,7 @@ from muse_korea.core import Emitter, write_private
 def isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("MUSE_KR_HOME", str(tmp_path / "home"))
     monkeypatch.delenv("MUSE_KR_CDP_URL", raising=False)
+    monkeypatch.delenv("MUSE_KR_SESSION_VAULT", raising=False)
 
 
 def make_page_png(payload: str, offset=(300, 200)) -> bytes:
@@ -183,25 +184,21 @@ class FakeContext:
 def test_restore_when_browser_was_restarted():
     # 우리가 방금 띄웠거나, 지난번에 본 브라우저와 식별자가 다르면 새로 켜진 것이다.
     assert flow.needs_restore(True, "", None)
-    assert flow.needs_restore(False, "new", "old")  # 외부 브라우저(MUSE_KR_CDP_URL)가 다시 켜진 경우
+    assert flow.needs_restore(False, "new", "old")  # 이미 켜진 전용 브라우저에 새 CLI가 연결한 경우
     assert flow.needs_restore(False, "first", None)
     assert not flow.needs_restore(False, "same", "same")
     assert not flow.needs_restore(False, "", "old")  # 식별자를 알 수 없으면 건드리지 않는다
 
 
-def test_saving_cookies_keeps_seen_browser():
-    registry = list(services.load().values())
+def test_browser_marker_has_no_session_data():
+    naver = services.load()["naver"]
     flow.remember_browser("abc")
-    flow.save_state(FakeContext([{"name": "s", "value": "1", "domain": ".naver.com", "path": "/"}]), registry)
+    flow.save_state(FakeContext([{"name": "s", "value": "1", "domain": ".naver.com", "path": "/"}]), naver)
     assert flow.seen_browser() == "abc"
     flow.remember_browser("")  # 빈 값으로 덮어쓰지 않는다
     assert flow.seen_browser() == "abc"
-    assert stat.S_IMODE(os.stat(flow.state_path()).st_mode) == 0o600
-
-
-def test_browser_instance_from_websocket_url():
-    assert browser.instance_id("ws://127.0.0.1:9222/devtools/browser/1b2c-3d") == "1b2c-3d"
-    assert browser.instance_id("http://127.0.0.1:1") == ""  # 연결할 수 없으면 빈 값
+    assert stat.S_IMODE(os.stat(flow.browser_marker()).st_mode) == 0o600
+    assert json.loads(flow.browser_marker().read_text()) == {"browser": "abc"}
 
 
 def test_refused_and_notices():
@@ -216,20 +213,6 @@ def test_refused_and_notices():
     assert "502" in flow.why("http_502")["hint"]
 
 
-def test_cookie_export_formats():
-    context = FakeContext([
-        {"name": "A", "value": "1", "domain": ".naver.com", "path": "/", "secure": True, "expires": 1999999999.5},
-        {"name": "B", "value": "2", "domain": "nid.naver.com", "path": "/", "expires": -1},
-        {"name": "C", "value": "3", "domain": ".kakao.com", "path": "/"},
-    ])
-    naver = services.load()["naver"]
-    assert flow.export_cookies(context, naver, "header") == "A=1; B=2"
-    rows = flow.export_cookies(context, naver, "netscape").splitlines()
-    assert rows[1] == ".naver.com\tTRUE\t/\tTRUE\t1999999999\tA\t1"
-    assert rows[2] == "nid.naver.com\tFALSE\t/\tFALSE\t0\tB\t2"
-    assert [c["name"] for c in json.loads(flow.export_cookies(context, naver, "json"))["cookies"]] == ["A", "B"]
-
-
 def test_private_files_are_600(tmp_path):
     path = tmp_path / "state.json"
     write_private(path, "{}")
@@ -237,9 +220,10 @@ def test_private_files_are_600(tmp_path):
 
 
 def test_crontab_merge_keeps_other_lines():
-    existing = "0 9 * * * /usr/bin/backup\n*/10 * * * * old keepalive # muse-korea-keepalive\n"
+    old_line = f"*/10 * * * * /usr/bin/muse-kr keepalive >> {cron.home() / 'keepalive.log'} 2>&1 {cron.TAG}"
+    existing = "0 9 * * * /usr/bin/backup\n" + old_line + "\n"
     entry = cron.line(20, "/bin/muse-kr")
-    assert entry.startswith("*/20 * * * * /bin/muse-kr keepalive >> ") and entry.endswith(cron.TAG)
+    assert entry.startswith("*/20 * * * * ") and " /bin/muse-kr keepalive >> " in entry and entry.endswith(cron.TAG)
     merged = cron.merge(existing, entry)
     assert merged.splitlines() == ["0 9 * * * /usr/bin/backup", entry]
     assert cron.merge(merged, None) == "0 9 * * * /usr/bin/backup\n"
@@ -248,32 +232,15 @@ def test_crontab_merge_keeps_other_lines():
 
 
 def test_launch_args_use_plain_browser_flags(tmp_path):
-    args = launch_args("/bin/chrome", tmp_path, 9344, headless=False)
-    assert f"--user-data-dir={tmp_path}" in args and "--remote-debugging-port=9344" in args
+    args = launch_args("/bin/chrome", tmp_path, headless=False)
+    assert f"--user-data-dir={tmp_path}" in args
+    assert "--remote-debugging-address=127.0.0.1" in args
+    assert "--remote-debugging-port=0" in args
+    assert "--no-sandbox" not in args
     assert "--headless=new" not in args
     assert not any("user-agent" in a or "AutomationControlled" in a for a in args)  # 위장 옵션은 쓰지 않는다
-    assert "--headless=new" in launch_args("/bin/chrome", tmp_path, 9344, headless=True)
+    assert "--headless=new" in launch_args("/bin/chrome", tmp_path, headless=True)
     assert "--accept-lang=ko-KR,ko,en-US,en" in args  # 영어 VM에서도 한국어 화면을 받는다
-
-
-def test_no_sandbox_only_when_asked(tmp_path, monkeypatch):
-    monkeypatch.setattr(browser.sys, "platform", "linux")
-    monkeypatch.setattr(browser.os, "geteuid", lambda: 1000, raising=False)
-    assert "--no-sandbox" not in launch_args("/bin/chrome", tmp_path, 9344, headless=False)
-    assert "--no-sandbox" in launch_args("/bin/chrome", tmp_path, 9344, headless=False, sandbox=False)
-
-
-def test_explain_browser_exit():
-    sandbox = "[1:1:FATAL:content/browser/zygote_host/zygote_host_impl_linux.cc:128] No usable sandbox! If you are running on Ubuntu 23.10+"
-    assert browser.sandbox_failed(sandbox) and "샌드박스" in browser.explain(sandbox)
-    assert not browser.sandbox_failed("[ERROR:dbus/bus.cc:405] Failed to connect to the bus")
-    missing = "chrome: error while loading shared libraries: libnss3.so: cannot open shared object file"
-    assert "libnss3.so" in browser.explain(missing)
-    assert "화면" in browser.explain("[ERROR:ui/ozone/platform/x11/ozone_platform_x11.cc:249] Missing X server or $DISPLAY")
-    # 흔한 잡음(dbus, crashpad)은 건너뛰고 마지막 의미 있는 줄을 고른다
-    noisy = "something went wrong here\n[ERROR:dbus/bus.cc:405] Failed to connect to the bus\n"
-    assert browser.explain(noisy) == "something went wrong here"
-    assert browser.explain("")
 
 
 def test_local_port_bypasses_proxy(monkeypatch):
@@ -290,11 +257,11 @@ def test_emitter_json_and_human():
     emit = Emitter(True, sink=sink)
     emit("qr", service="naver", label="네이버", n=1, numbers=["87"], remaining="", ascii=None)
     record = json.loads(sink.getvalue())
-    assert record == {"event": "qr", "service": "naver", "label": "네이버", "n": 1, "numbers": ["87"]}
+    assert record == {"event": "qr", "service": "naver", "browser_only": True, "n": 1}
 
     sink = io.StringIO()
     Emitter(False, sink=sink)("qr", service="naver", label="네이버", n=1, numbers=["87"], qr_png="/tmp/q.png")
-    assert "87" in sink.getvalue() and "/tmp/q.png" in sink.getvalue()
+    assert "브라우저" in sink.getvalue() and "/tmp/q.png" not in sink.getvalue()
 
 
 def test_cli_parses_main_commands():
@@ -303,4 +270,4 @@ def test_cli_parses_main_commands():
     assert args.service == "naver" and args.detach and args.timeout == 60
     assert parser.parse_args(["login", "--url", "https://x.kr/login"]).service == "custom"
     assert parser.parse_args(["keepalive", "--install", "--interval", "15"]).interval == 15
-    assert parser.parse_args(["cookies", "kakao", "--format", "netscape"]).format == "netscape"
+    assert parser.parse_args(["vault-status"]).func.__name__ == "cmd_vault_status"
