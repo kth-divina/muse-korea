@@ -62,7 +62,7 @@ def test_cookie_export_no_longer_available():
 @pytest.mark.parametrize("platform", ["linux", "darwin"])
 def test_browser_no_longer_forces_weakened_password_storage(tmp_path, monkeypatch, platform):
     monkeypatch.setattr("muse_korea.browser.sys.platform", platform)
-    args = launch_args("chrome", tmp_path, 12345, False)
+    args = launch_args("chrome", tmp_path, headless=False)
     assert "--password-store=basic" not in args
     assert "--use-mock-keychain" not in args
 

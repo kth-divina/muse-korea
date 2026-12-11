@@ -37,9 +37,7 @@ def _session(args):
 
 
 def _prepare(context, info, emit=None) -> None:
-    if emit and info.get("sandbox") is False:
-        emit("info", reason="browser_unsandboxed")
-    elif emit and info.get("warning"):
+    if emit and info.get("warning"):
         emit("info", reason="browser_note")
     if info.get("external") or vault.policy() != "enabled":
         return
@@ -269,7 +267,12 @@ def cmd_browser(args) -> int:
             _prepare(context, {**seen, "started": info.get("started")})
         _print(info)
     elif args.action == "stop":
-        print("브라우저를 종료했습니다." if browser.stop() else "실행 중인 브라우저가 없습니다.")
+        if browser.stop():
+            print("브라우저를 종료했습니다.")
+        elif browser.status()["running"]:
+            raise browser.BrowserError("전용 브라우저가 닫혔는지 확인하지 못했습니다.")
+        else:
+            print("이 도구에서 관리하는 실행 중 브라우저가 없습니다.")
     else:
         _print(browser.status())
     return 0
@@ -287,12 +290,13 @@ def _korean_font() -> bool | None:
 
 def doctor() -> dict:
     binary = browser.find_browser()
+    running = browser.status()
     report = {
         "version": __version__,
         "home": str(home()),
         "browser": binary,
-        "browser_running": bool(browser.status().get("running")) or bool(browser.external_endpoint()),
-        "cdp_url": browser.external_endpoint() or browser.status().get("endpoint"),
+        "browser_running": running["running"],
+        "cdp_url": running.get("endpoint"),
         "skill": str(skill.target()) if skill.target().exists() else None,
         "keepalive_cron": cron.installed() or None,
         "session_vault": vault.status(),

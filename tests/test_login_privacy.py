@@ -75,13 +75,13 @@ def test_wait_does_not_repeat_legacy_sensitive_fields(tmp_path, capsys, monkeypa
 
 def test_chrome_process_does_not_stream_diagnostics_to_a_file(tmp_path, monkeypatch):
     monkeypatch.setattr(browser, "find_browser", lambda: "/synthetic/chrome")
-    monkeypatch.setattr(browser, "_free_port", lambda _: 12345)
-    monkeypatch.setattr(browser, "alive", lambda _: True)
+    monkeypatch.setattr(browser, "_verified_socket", lambda *_: "fixture")
 
     def fake_spawn(_args, **options):
         assert options["stdout"] == browser.subprocess.DEVNULL
         assert options["stderr"] == browser.subprocess.DEVNULL
-        return type("Process", (), {"pid": 12345})()
+        (tmp_path / "profile" / "DevToolsActivePort").write_text("12345\n/devtools/browser/8e4402aa-369d-450f-ab12-42ce8001a815")
+        return type("Process", (), {"pid": 12345, "poll": lambda _: None})()
 
     monkeypatch.setattr(browser.subprocess, "Popen", fake_spawn)
     assert browser.start(headless=True)["started"]
@@ -111,10 +111,7 @@ def test_wait_does_not_open_the_old_event_file(tmp_path, capsys, monkeypatch):
 
 def test_failed_browser_start_is_not_retried_without_sandbox(monkeypatch):
     monkeypatch.setattr(browser.sys, "platform", "linux")
-    monkeypatch.setattr(browser.os, "geteuid", lambda: 0)
     monkeypatch.setattr(browser, "find_browser", lambda: "/synthetic/chrome")
-    monkeypatch.setattr(browser, "_free_port", lambda _: 12345)
-    monkeypatch.setattr(browser, "alive", lambda _: False)
     launches = []
 
     def fake_spawn(command, **_):

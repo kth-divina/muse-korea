@@ -184,7 +184,7 @@ class FakeContext:
 def test_restore_when_browser_was_restarted():
     # 우리가 방금 띄웠거나, 지난번에 본 브라우저와 식별자가 다르면 새로 켜진 것이다.
     assert flow.needs_restore(True, "", None)
-    assert flow.needs_restore(False, "new", "old")  # 외부 브라우저(MUSE_KR_CDP_URL)가 다시 켜진 경우
+    assert flow.needs_restore(False, "new", "old")  # 이미 켜진 전용 브라우저에 새 CLI가 연결한 경우
     assert flow.needs_restore(False, "first", None)
     assert not flow.needs_restore(False, "same", "same")
     assert not flow.needs_restore(False, "", "old")  # 식별자를 알 수 없으면 건드리지 않는다
@@ -199,11 +199,6 @@ def test_browser_marker_has_no_session_data():
     assert flow.seen_browser() == "abc"
     assert stat.S_IMODE(os.stat(flow.browser_marker()).st_mode) == 0o600
     assert json.loads(flow.browser_marker().read_text()) == {"browser": "abc"}
-
-
-def test_browser_instance_from_websocket_url():
-    assert browser.instance_id("ws://127.0.0.1:9222/devtools/browser/1b2c-3d") == "1b2c-3d"
-    assert browser.instance_id("http://127.0.0.1:1") == ""  # 연결할 수 없으면 빈 값
 
 
 def test_refused_and_notices():
@@ -236,19 +231,15 @@ def test_crontab_merge_keeps_other_lines():
 
 
 def test_launch_args_use_plain_browser_flags(tmp_path):
-    args = launch_args("/bin/chrome", tmp_path, 9344, headless=False)
-    assert f"--user-data-dir={tmp_path}" in args and "--remote-debugging-port=9344" in args
+    args = launch_args("/bin/chrome", tmp_path, headless=False)
+    assert f"--user-data-dir={tmp_path}" in args
+    assert "--remote-debugging-address=127.0.0.1" in args
+    assert "--remote-debugging-port=0" in args
+    assert "--no-sandbox" not in args
     assert "--headless=new" not in args
     assert not any("user-agent" in a or "AutomationControlled" in a for a in args)  # 위장 옵션은 쓰지 않는다
-    assert "--headless=new" in launch_args("/bin/chrome", tmp_path, 9344, headless=True)
+    assert "--headless=new" in launch_args("/bin/chrome", tmp_path, headless=True)
     assert "--accept-lang=ko-KR,ko,en-US,en" in args  # 영어 VM에서도 한국어 화면을 받는다
-
-
-def test_no_sandbox_only_when_asked(tmp_path, monkeypatch):
-    monkeypatch.setattr(browser.sys, "platform", "linux")
-    monkeypatch.setattr(browser.os, "geteuid", lambda: 1000, raising=False)
-    assert "--no-sandbox" not in launch_args("/bin/chrome", tmp_path, 9344, headless=False)
-    assert "--no-sandbox" in launch_args("/bin/chrome", tmp_path, 9344, headless=False, sandbox=False)
 
 
 def test_local_port_bypasses_proxy(monkeypatch):
