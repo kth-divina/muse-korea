@@ -191,9 +191,9 @@ def test_restore_when_browser_was_restarted():
 
 
 def test_browser_marker_has_no_session_data():
-    registry = list(services.load().values())
+    naver = services.load()["naver"]
     flow.remember_browser("abc")
-    flow.save_state(FakeContext([{"name": "s", "value": "1", "domain": ".naver.com", "path": "/"}]), registry)
+    flow.save_state(FakeContext([{"name": "s", "value": "1", "domain": ".naver.com", "path": "/"}]), naver)
     assert flow.seen_browser() == "abc"
     flow.remember_browser("")  # 빈 값으로 덮어쓰지 않는다
     assert flow.seen_browser() == "abc"

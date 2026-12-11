@@ -229,11 +229,11 @@ def test_already_signed_in_requires_affirmative_browser_evidence(naver, capsys):
     assert message["verified"] is True
 
 
-def test_manual_verified_status_only_backs_up_confirmed_services(naver, capsys, monkeypatch):
+def test_manual_verified_status_only_backs_up_requested_service(naver, capsys, monkeypatch):
     positive = {("link", "로그아웃"): (True,)}
     page = Page(naver.check_url, controls=positive)
-    # A prior version's optimistic status isn't positive evidence.
-    flow.mark(services.load()["kakao"], status="ok", last_ok="legacy", logged_in_at="legacy")
+    # Even an earlier verified service is outside this request.
+    flow.mark(services.load()["kakao"], status="ok", last_ok="earlier", logged_in_at="earlier", verified_by="account-control")
 
     @contextmanager
     def fake_session(_):
@@ -241,16 +241,15 @@ def test_manual_verified_status_only_backs_up_confirmed_services(naver, capsys, 
 
     writes = []
     monkeypatch.setattr(cli, "_session", fake_session)
-    def save(_ctx, allowed, *, required_service):
-        assert required_service.name == "naver"
-        writes.append([s.name for s in allowed])
+    def save(_ctx, service):
+        writes.append(service.name)
         return 1
 
     monkeypatch.setattr(flow, "save_state", save)
 
     assert cli.main(["status", "naver", "--save-verified", "--json"]) == 0
     row = json.loads(capsys.readouterr().out)[0]
-    assert writes == [["naver"]]
+    assert writes == ["naver"]
     assert row["status"] == "ok"
     assert row["vault_saved"] is True
     assert flow.read_json(flow.meta_path(), {})["naver"]["verified_by"] == "account-control"

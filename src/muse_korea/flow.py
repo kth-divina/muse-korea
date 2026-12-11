@@ -12,6 +12,7 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from . import qr, services as service_registry, vault
 from .browser import keep_one_tab
 from .core import home, now, read_json, write_json
+from .locking import LockUnavailable, profile_lock
 from .services import Service
 
 EXPIRED = ("유효시간이 지났", "유효 시간이 지났", "만료되었", "만료됐", "시간이 초과", "시간 초과")
@@ -71,14 +72,14 @@ def owned(cookies: list[dict], services) -> list[dict]:
     return [c for c in cookies if any(s.owns(c.get("domain", "")) for s in services)]
 
 
-def save_state(context, services, *, required_service: Service | None = None) -> int:
+def save_state(context, service: Service) -> int:
     if vault.policy() != "enabled":
         return 0
-    generation = vault.ensure_generation()
-    cookies = owned(context.cookies(), services)
-    if required_service is not None and not owned(cookies, [required_service]):
+    try:
+        with profile_lock("session-vault"):
+            return vault.write_cookies(service, owned(context.cookies(), [service]))
+    except LockUnavailable:
         return 0
-    return len(cookies) if vault.write_cookies(cookies, generation) else 0
 
 
 def needs_restore(started: bool, instance: str, seen: str | None) -> bool:
@@ -98,10 +99,10 @@ def remember_browser(instance: str) -> None:
 def restorable(saved: list[dict], present: list[dict], at: float | None = None) -> list[dict]:
     """저장본 중 아직 유효하고 브라우저에 없는 쿠키. 브라우저를 껐다 켜면 사라지는 세션 쿠키를 되살린다."""
     at = time.time() if at is None else at
-    have = {(c["name"], c.get("domain"), c.get("path")) for c in present}
+    have = {(c["name"], c.get("domain"), c.get("path")) for c in present if c.get("partitionKey") is None}
     out = []
     for c in saved:
-        if (c.get("name"), c.get("domain"), c.get("path")) in have:
+        if c.get("partitionKey") is not None or (c.get("name"), c.get("domain"), c.get("path")) in have:
             continue
         expires = c.get("expires", -1)
         if expires not in (-1, None) and expires <= at:
@@ -113,8 +114,8 @@ def restorable(saved: list[dict], present: list[dict], at: float | None = None) 
     return out
 
 
-def restore_state(context) -> int:
-    saved = owned(vault.read_cookies(), service_registry.load().values())
+def _restore_locked(context) -> int:
+    saved = vault.read_cookies(service_registry.load().values())
     if not saved:
         return 0
     todo = restorable(saved, context.cookies())
@@ -128,25 +129,51 @@ def restore_state(context) -> int:
     return done
 
 
+def restore_state(context) -> int:
+    if vault.policy() != "enabled":
+        return 0
+    try:
+        with profile_lock("session-vault"):
+            return _restore_locked(context)
+    except (LockUnavailable, vault.VaultUnavailable, OSError):
+        return 0
+
+
+def restore_browser(context, *, started: bool, instance: str) -> bool:
+    """Restore once per browser. Serialize the check, cookie import and marker."""
+    if vault.policy() != "enabled":
+        return True
+    if not instance:
+        return False
+    try:
+        with profile_lock("session-vault"):
+            seen = seen_browser()
+            if seen == instance:
+                return True
+            if needs_restore(started, instance, seen):
+                if vault.status() != "ready":
+                    return False
+                _restore_locked(context)
+                remember_browser(instance)
+            return True
+    except (LockUnavailable, vault.VaultUnavailable, OSError):
+        return False
+
+
 def mark(service: Service, **fields) -> None:
     meta = read_json(meta_path(), {})
     meta.setdefault(service.name, {}).update(fields)
     write_json(meta_path(), meta)
 
 
-def _verified_services(registry):
-    meta = read_json(meta_path(), {})
-    return [service for service in registry
-            if meta.get(service.name, {}).get("verified_by") == "account-control"
-            and meta[service.name].get("status") == "ok"]
-
-
 def record_verified(context, service: Service, registry) -> int:
+    if service.name == "custom" or service not in registry:
+        return 0
     recorded_at = now()
     previous = read_json(meta_path(), {}).get(service.name, {})
     mark(service, logged_in_at=previous.get("logged_in_at") or recorded_at,
          last_ok=recorded_at, status="ok", verified_by="account-control")
-    return save_state(context, _verified_services(registry), required_service=service)
+    return save_state(context, service)
 
 
 # ---------------------------------------------------------------- 상태 확인
@@ -553,11 +580,15 @@ def login(context, service: Service, emit, timeout: float = 180,
 
 def logout(context, service: Service, all_services) -> None:
     """이 브라우저에서 해당 서비스 쿠키를 지운다. (서비스 쪽 다른 기기 로그인은 그대로다)"""
-    # If the keyring is locked, an older backup still must not undo this logout.
-    vault.invalidate()
-    for domain in {c["domain"] for c in owned(context.cookies(), [service])}:
-        context.clear_cookies(domain=domain)
-    meta = read_json(meta_path(), {})
-    meta.pop(service.name, None)
-    write_json(meta_path(), meta)
-    save_state(context, _verified_services(all_services))
+    # Invalidate before clearing even if the keyring is disabled or locked.
+    # Restore holds this same lock through the browser's add_cookies call.
+    with profile_lock("session-vault"):
+        vault.invalidate(service)
+        for domain in {c["domain"] for c in owned(context.cookies(), [service])}:
+            context.clear_cookies(domain=domain)
+        meta = read_json(meta_path(), {})
+        for alias in all_services:
+            if vault.scope_overlaps(service, alias):
+                meta.pop(alias.name, None)
+        meta.pop(service.name, None)
+        write_json(meta_path(), meta)

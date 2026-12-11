@@ -5,12 +5,15 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 from contextlib import contextmanager
+from urllib.parse import urlsplit
 from uuid import uuid4
 
-from .core import home, read_json, write_json
+from .core import home, valid_event_service, write_json
+from .services import Service
 
 MAX_AGE = 24 * 60 * 60
 MAX_BYTES = 1024 * 1024
@@ -57,74 +60,166 @@ def status() -> str:
         return "unavailable"
 
 
-def _attributes() -> dict[str, str]:
+def _domains(service: Service) -> tuple[str, ...]:
+    if not isinstance(service.domains, list):
+        return ()
+    domains = tuple(sorted({
+        domain.lstrip(".").lower()
+        for domain in service.domains
+        if isinstance(domain, str) and re.fullmatch(r"\.?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", domain)
+    }))
+    return domains if len(domains) == len(service.domains) else ()
+
+
+def _scope(service: Service) -> tuple[str, ...]:
+    return _domains(service) if valid_event_service(service.name) and service.name != "custom" else ()
+
+
+def _overlap(left: str, right: str) -> bool:
+    return left == right or left.endswith("." + right) or right.endswith("." + left)
+
+
+def scope_overlaps(left: Service, right: Service) -> bool:
+    return any(_overlap(a, b) for a in _domains(left) for b in _domains(right))
+
+
+def _attributes(service: Service) -> dict[str, str]:
     key = hashlib.sha256(os.fsencode(home().resolve())).hexdigest()
-    return {"application": "muse-korea", "purpose": "session-backup-v1", "profile": key}
+    # An altered registration must not extend access to an old snapshot.
+    registration = json.dumps([
+        _scope(service), urlsplit(service.login_url).netloc, urlsplit(service.check_url).netloc,
+    ], separators=(",", ":"))
+    return {"application": "muse-korea", "purpose": "session-backup-v2", "profile": key,
+            "service": service.name, "scope": hashlib.sha256(registration.encode()).hexdigest()}
 
 
-def generation() -> str:
-    marker = read_json(home() / "vault-generation.json", {})
-    value = marker.get("generation", "") if isinstance(marker, dict) else ""
-    return value if isinstance(value, str) else ""
+def _marker_path():
+    return home() / "vault-revocations-v2.json"
 
 
-def ensure_generation() -> str:
-    value = generation()
-    if not value:
-        value = uuid4().hex
-        write_json(home() / "vault-generation.json", {"generation": value})
-    return value
+def _marker(*, create: bool) -> dict | None:
+    path = _marker_path()
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(MAX_BYTES + 1)
+        value = json.loads(raw) if len(raw) <= MAX_BYTES else None
+        if isinstance(value, dict) and isinstance(value.get("epoch"), str) and value["epoch"]:
+            revocations = value.get("domains")
+            if isinstance(revocations, dict) and all(isinstance(token, str) for token in revocations.values()):
+                return value
+    except FileNotFoundError:
+        if not create:
+            return None
+        value = {"epoch": uuid4().hex, "domains": {}}
+        write_json(path, value)
+        return value
+    except (ValueError, OSError):
+        pass
+    raise VaultUnavailable("unavailable")
 
 
-def invalidate() -> None:
-    if policy() != "external":
-        write_json(home() / "vault-generation.json", {"generation": uuid4().hex})
+def _stamp(marker: dict, scope: tuple[str, ...]) -> str:
+    applicable = {
+        domain: token for domain, token in marker["domains"].items()
+        if any(_overlap(domain, owned) for owned in scope)
+    }
+    raw = json.dumps([marker["epoch"], applicable], sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def read_cookies() -> list[dict]:
+def invalidate(service: Service) -> None:
+    """Revoke overlapping cookie scopes, even when the keyring is locked.
+
+    The caller must hold the profile's session transaction lock.
+    """
+    scope = _domains(service)
+    if not scope or policy() == "external":
+        raise VaultUnavailable("unavailable")
+    marker = _marker(create=True)
+    assert marker is not None
+    token = uuid4().hex
+    for domain in scope:
+        marker["domains"][domain] = token
+    write_json(_marker_path(), marker)
+
+
+def _service_cookies(cookies, scope: tuple[str, ...]) -> list[dict]:
+    if not isinstance(cookies, list):
+        return []
+    out = []
+    for cookie in cookies:
+        if not isinstance(cookie, dict) or cookie.get("partitionKey") is not None:
+            continue  # Never turn a partition-bound cookie into a global one.
+        if not all(isinstance(cookie.get(key), str) for key in ("name", "value", "domain", "path")):
+            continue
+        domain = cookie["domain"].lstrip(".").lower()
+        if not any(domain == owned or domain.endswith("." + owned) for owned in scope):
+            continue
+        if cookie.get("expires") is None or type(cookie["expires"]) in (int, float):
+            out.append(cookie)
+    return out
+
+
+def read_cookies(services) -> list[dict]:
+    """Read each registered service's independent, current snapshot under the profile lock."""
     if policy() != "enabled":
         return []
+    marker = _marker(create=False)
+    if marker is None:
+        return []
+    collected = {}
     try:
-        expected = generation()
-        if not expected:
-            return []
         with _collection() as collection:
-            items = list(collection.search_items(_attributes()))
-            if len(items) != 1 or items[0].is_locked():
-                return []
-            raw = items[0].get_secret()
-        if len(raw) > MAX_BYTES:
-            return []
-        snapshot = json.loads(raw)
-        age = time.time() - snapshot["saved_at"]
-        if not (snapshot["generation"] == expected == generation() and 0 <= age <= MAX_AGE):
-            return []
-        cookies = snapshot["cookies"]
-        if not isinstance(cookies, list):
-            return []
-        return [c for c in cookies if isinstance(c, dict)
-                and all(isinstance(c.get(key), str) for key in ("name", "value", "domain", "path"))
-                and (c.get("expires") is None or type(c["expires"]) in (int, float))]
+            for service in services:
+                scope = _scope(service)
+                if not scope:
+                    continue
+                items = list(collection.search_items(_attributes(service)))
+                if len(items) != 1 or items[0].is_locked():
+                    continue
+                try:
+                    raw = items[0].get_secret()
+                    if len(raw) > MAX_BYTES:
+                        continue
+                    snapshot = json.loads(raw)
+                    saved_at = snapshot["saved_at"]
+                    if type(saved_at) not in (int, float) or not 0 <= time.time() - saved_at <= MAX_AGE:
+                        continue
+                    if snapshot["stamp"] != _stamp(marker, scope):
+                        continue
+                    for cookie in _service_cookies(snapshot["cookies"], scope):
+                        key = (cookie["name"], cookie["domain"], cookie["path"])
+                        if key not in collected or collected[key][0] < saved_at:
+                            collected[key] = (saved_at, cookie)
+                except (ValueError, TypeError, KeyError):
+                    continue
+    except VaultUnavailable:
+        raise
     except Exception:
-        # Discard corrupt, inaccessible or ambiguous snapshots without printing any values.
-        return []
+        raise VaultUnavailable("unavailable") from None
+    return [cookie for _, cookie in collected.values()]
 
 
-def write_cookies(cookies: list[dict], expected: str) -> bool:
+def write_cookies(service: Service, cookies: list[dict]) -> int:
+    """Replace only this verified service's snapshot, under the profile lock."""
     if policy() != "enabled":
-        return False
+        return 0
+    scope = _scope(service)
+    cookies = _service_cookies(cookies, scope)
+    if not cookies:
+        return 0
     try:
+        marker = _marker(create=True)
+        assert marker is not None
         raw = json.dumps({
-            "generation": expected, "saved_at": time.time(), "cookies": cookies,
+            "stamp": _stamp(marker, scope), "saved_at": time.time(), "cookies": cookies,
         }, ensure_ascii=False).encode()
-        if not expected or len(raw) > MAX_BYTES or expected != generation():
-            return False
+        if len(raw) > MAX_BYTES:
+            return 0
         with _collection() as collection:
-            if expected != generation():
-                return False
             collection.create_item(
-                "Muse Korea session backup", _attributes(), raw, replace=True,
+                "Muse Korea service session backup", _attributes(service), raw, replace=True,
             )
-        return True
+        return len(cookies)
     except Exception:
-        return False
+        return 0

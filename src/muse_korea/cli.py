@@ -11,6 +11,7 @@ import time
 
 from . import __version__, browser, cron, flow, runs, services, skill, vault
 from .core import Emitter, LOGIN_SUCCESS_EVENTS, home, read_json, valid_event_service, write_json
+from .locking import LockUnavailable
 
 TERMINAL = LOGIN_SUCCESS_EVENTS | {"timeout", "error", "unverified"}
 
@@ -40,13 +41,9 @@ def _prepare(context, info, emit=None) -> None:
         emit("info", reason="browser_note")
     if info.get("external") or vault.policy() != "enabled":
         return
-    if flow.needs_restore(info.get("started"), info.get("instance", ""), flow.seen_browser()):
-        if vault.status() != "ready":
-            if emit:
-                emit("info", reason="vault_unavailable")
-            return
-        flow.restore_state(context)
-    flow.remember_browser(info.get("instance", ""))
+    restored = flow.restore_browser(context, started=bool(info.get("started")), instance=info.get("instance", ""))
+    if not restored and emit:
+        emit("info", reason="vault_unavailable")
 
 
 # ---------------------------------------------------------------- login / wait
@@ -247,9 +244,11 @@ def cmd_vault_status(args) -> int:
 def cmd_logout(args) -> int:
     registry = services.load()
     service = _service(args, registry)
-    with _session(args) as (context, info):
-        _prepare(context, info)  # 되살리지 않고 저장하면 다른 서비스의 세션 쿠키가 저장본에서 빠진다
-        flow.logout(context, service, list(registry.values()))
+    with _session(args) as (context, _info):
+        try:
+            flow.logout(context, service, list(registry.values()))
+        except (LockUnavailable, vault.VaultUnavailable, OSError):
+            raise browser.BrowserError("세션을 안전하게 해제하지 못했습니다. 브라우저에서 로그아웃 상태를 직접 확인하세요.") from None
     print(f"{service.label}: 이 브라우저의 로그인 정보를 지웠습니다.")
     return 0
 
