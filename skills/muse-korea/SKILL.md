@@ -39,7 +39,7 @@ muse-kr login naver --detach     # naver | kakao | coupang | gov24 | korail | ca
    직접 열어 줄 수 없다면 캡처나 링크를 공유하지 말고 공식 로그인 방법을 안내한다.
 2. `muse-kr wait naver --timeout 120`로 다음 상태를 확인한다. `qr` 또는 `screen`이면
    브라우저 화면을 직접 보도록 안내한다. `blocked`이면 우회하거나 반복 시도하지 않는다.
-3. `logged_in`과 `already_logged_in`은 작업 종료 상태다. `verified: false`는 로그인 여부 미확인이다.
+3. `logged_in`과 `already_logged_in`에 `verified: true`가 함께 있으면 확인된 종료 상태다. `unverified`는 로그인 여부 미확인이다. `status --offline`의 이전 기록으로 현재 로그인을 판단하지 않는다.
    오류와 시간 초과는 상태만 알려준다. QR을 보여 주거나 로그를 가져오기 위해 파일을 열지 않는다.
 
 ## 3. 상태 확인과 세션 유지

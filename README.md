@@ -280,7 +280,7 @@ muse-kr logout naver
 | `muse-kr services` | 지원 서비스 목록 |
 | `muse-kr login <서비스>` | QR 로그인 (`--detach`, `--url`, `--timeout`, `--force`) |
 | `muse-kr wait <서비스>` | `--detach`로 시작한 로그인의 다음 변화 대기 |
-| `muse-kr status [서비스…]` | 로그인 상태 (`--offline`은 마지막 기록만) |
+| `muse-kr status [서비스…]` | 로그인 상태. `--offline`은 이전 결과를 `last_recorded_status`에 따로 표시하고 현재 상태는 확인하지 않습니다. |
 | `muse-kr keepalive` | 세션 연장 (`--loop`, `--install`, `--uninstall`, `--interval`) |
 | `muse-kr vault-status` | 브라우저를 열지 않고 키링·이전 평문 파일 상태 확인 |
 | `muse-kr logout <서비스>` | 이 브라우저의 로그인 정보 삭제 |

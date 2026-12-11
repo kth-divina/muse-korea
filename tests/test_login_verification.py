@@ -14,6 +14,7 @@ from muse_korea import cli, flow, services
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("MUSE_KR_HOME", str(tmp_path))
+    monkeypatch.setenv("MUSE_KR_SESSION_VAULT", "0")
     monkeypatch.setattr(flow, "keep_one_tab", lambda *_: None)
 
 
@@ -182,6 +183,45 @@ def test_status_check_does_not_overwrite_vault_for_an_unverified_session(naver, 
     assert cli.main(["status", "naver", "--save-verified", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)[0]["status"] == "unknown"
     assert not writes
+
+
+@pytest.mark.parametrize("previous", ["ok", "logged_out"])
+def test_offline_status_does_not_present_history_as_current(naver, capsys, monkeypatch, previous):
+    flow.mark(naver, status=previous, last_ok="earlier", verified_by="account-control")
+
+    def unexpected(_):
+        pytest.fail("Offline lookup must not open a browser")
+
+    monkeypatch.setattr(cli, "_session", unexpected)
+    assert cli.main(["status", "naver", "--offline", "--json"]) == 0
+    row = json.loads(capsys.readouterr().out)[0]
+    assert row["status"] == "unknown"
+    assert row["last_recorded_status"] == previous
+    assert row["reason"] == "offline_record"
+
+
+@pytest.mark.parametrize("event, verified, expected, status", [
+    ("already_logged_in", None, "unverified", 3),
+    ("already_logged_in", False, "unverified", 3),
+    ("already_logged_in", True, "already_logged_in", 0),
+    ("logged_in", None, "unverified", 3),
+])
+def test_wait_only_reports_verified_success_events(capsys, monkeypatch, event, verified, expected, status):
+    record = {"event": event, "service": "naver"}
+    if verified is not None:
+        record["verified"] = verified
+    cli._events_file("naver").write_text(json.dumps(record) + "\n", encoding="utf-8")
+    monkeypatch.setattr(cli.time, "sleep", lambda *_: None)
+    assert cli.main(["wait", "naver", "--json"]) == status
+    assert json.loads(capsys.readouterr().out)["event"] == expected
+
+
+def test_already_signed_in_requires_affirmative_browser_evidence(naver, capsys):
+    page = Page(naver.check_url, controls={("link", "로그아웃"): (True,)})
+    assert flow.login(Context(page), naver, cli.Emitter(True)) == 0
+    message = json.loads(capsys.readouterr().out)
+    assert message["event"] == "already_logged_in"
+    assert message["verified"] is True
 
 
 def test_manual_verified_status_only_backs_up_confirmed_services(naver, capsys, monkeypatch):

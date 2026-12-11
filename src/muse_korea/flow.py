@@ -28,6 +28,7 @@ HINTS = {
                        "muse-kr 로는 해결할 수 없습니다. 사용자가 열린 브라우저에서 직접 화면을 확인하도록 안내하세요.",
     "not_ready": "페이지가 다 그려지지 않아 판단하지 못했습니다.",
     "unverified": "공식 확인 화면에서 로그인 증거를 찾지 못했습니다.",
+    "offline_record": "이전 기록만 조회했습니다. 현재 로그인 여부를 확인하지 않았습니다.",
     "unexpected_origin": "설정한 서비스의 확인 주소로 열리지 않았습니다.",
     "no_response": "정상적인 페이지 응답을 확인하지 못했습니다.",
     "navigation_timeout": "확인 페이지를 여는 데 시간이 너무 오래 걸렸습니다.",
@@ -319,9 +320,9 @@ def login(context, service: Service, emit, timeout: float = 180,
     """QR을 띄우고 로그인될 때까지 기다린다. 0 성공, 2 시간 초과, 3 검증 못 함, 1 오류."""
     base = {"service": service.name}
 
-    if not force and service.name != "custom" and check(context, service):
+    if not force and service.name != "custom" and check(context, service) is True:
         record_verified(context, service, all_services or [service])
-        emit("already_logged_in", **base)
+        emit("already_logged_in", verified=True, **base)
         return 0
 
     initial = set(context.pages)

@@ -11,9 +11,9 @@ import time
 from pathlib import Path
 
 from . import __version__, browser, cron, flow, services, skill, vault
-from .core import Emitter, LOGIN_EVENTS, home, read_json, subdir, valid_event_service, write_private
+from .core import Emitter, LOGIN_EVENTS, LOGIN_SUCCESS_EVENTS, home, read_json, subdir, valid_event_service, write_private
 
-TERMINAL = {"logged_in", "already_logged_in", "timeout", "error", "unverified"}
+TERMINAL = LOGIN_SUCCESS_EVENTS | {"timeout", "error", "unverified"}
 
 
 def _json_mode(args) -> bool:
@@ -107,9 +107,9 @@ def _follow(name: str, timeout: float, as_json: bool) -> int:
             last = next((e for e in reversed(out.events) if e["event"] in TERMINAL), None)
             if last is None:
                 return 0
-            if last["event"] == "logged_in":
-                return 0 if last.get("verified", True) else 3
-            return {"already_logged_in": 0, "timeout": 2, "error": 1, "unverified": 3}[last["event"]]
+            if last["event"] in LOGIN_SUCCESS_EVENTS:
+                return 0 if last.get("verified") is True else 3
+            return {"timeout": 2, "error": 1, "unverified": 3}[last["event"]]
         if not _worker_alive(name):
             out("error", service=name, reason="not_running")
             return 1
@@ -188,7 +188,13 @@ def cmd_status(args) -> int:
         raise SystemExit(f"모르는 서비스: {', '.join(unknown)}")
     rows = []
     if args.offline:
-        rows = [{"service": n, "label": registry[n].label, **meta.get(n, {"status": "never"})} for n in names]
+        for n in names:
+            row = {"service": n, "label": registry[n].label, "status": "never"}
+            last = meta.get(n)
+            if isinstance(last, dict) and last:
+                dates = {key: last[key] for key in ("last_check", "last_ok", "logged_in_at") if key in last}
+                row.update(dates, status="unknown", last_recorded_status=last.get("status"), **flow.why("offline_record"))
+            rows.append(row)
     else:
         with _session(args) as (context, info):
             _prepare(context, info)

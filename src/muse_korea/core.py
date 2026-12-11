@@ -63,7 +63,8 @@ def now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S%z")
 
 
-LOGIN_EVENTS = frozenset({"qr", "screen", "logged_in", "already_logged_in", "timeout", "error", "pending", "info", "unverified"})
+LOGIN_SUCCESS_EVENTS = frozenset({"logged_in", "already_logged_in"})
+LOGIN_EVENTS = LOGIN_SUCCESS_EVENTS | {"qr", "screen", "timeout", "error", "pending", "info", "unverified"}
 LOGIN_MESSAGES = {
     "blocked": "서비스가 이 컴퓨터의 접속을 거부했습니다. 우회하거나 다시 시도하지 마세요.",
     "network_changed": "서비스가 접속 네트워크가 바뀐 것을 감지했습니다.",
@@ -86,7 +87,7 @@ def valid_event_service(value) -> bool:
 
 def _login_status(event: str, fields: dict) -> dict:
     """Serialize only status: never admit arbitrary text, HTML, URLs or image data."""
-    if event == "logged_in" and fields.get("verified") is not True:
+    if event in LOGIN_SUCCESS_EVENTS and fields.get("verified") is not True:
         event, fields = "unverified", {**fields, "reason": "unverified"}
     record = {"event": event if event in LOGIN_EVENTS else "error"}
     service = fields.get("service")
@@ -96,8 +97,8 @@ def _login_status(event: str, fields: dict) -> dict:
         record["browser_only"] = True
     if record["event"] == "qr" and type(fields.get("n")) is int and fields["n"] > 0:
         record["n"] = fields["n"]
-    if record["event"] == "logged_in" and type(fields.get("verified")) is bool:
-        record["verified"] = fields["verified"]
+    if record["event"] in LOGIN_SUCCESS_EVENTS:
+        record["verified"] = True
     reason = fields.get("reason")
     if isinstance(reason, str) and reason in LOGIN_MESSAGES:
         record.update(reason=reason, message=LOGIN_MESSAGES[reason])
@@ -144,8 +145,7 @@ def _human(r: dict) -> str:
         text = prefix + "로그인 화면이 바뀌었습니다. 브라우저에서 직접 확인하세요."
         return text + (" " + r["message"] if r.get("message") else "")
     if kind == "logged_in":
-        mark = "" if r.get("verified", True) else " (검증은 못 했습니다. `muse-kr status`로 확인하세요)"
-        return prefix + "로그인 완료" + mark
+        return prefix + "로그인 완료"
     if kind == "already_logged_in":
         return prefix + "이미 로그인되어 있습니다."
     if kind == "timeout":
