@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -62,8 +63,51 @@ def now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S%z")
 
 
+LOGIN_EVENTS = frozenset({"qr", "screen", "logged_in", "already_logged_in", "timeout", "error", "pending", "info"})
+LOGIN_MESSAGES = {
+    "blocked": "서비스가 이 컴퓨터의 접속을 거부했습니다. 우회하거나 다시 시도하지 마세요.",
+    "network_changed": "서비스가 접속 네트워크가 바뀐 것을 감지했습니다.",
+    "browser_note": "브라우저 환경 안내가 있습니다. 필요한 경우 doctor에서 확인하세요.",
+    "browser_unsandboxed": "브라우저 격리가 꺼져 있습니다. 민감한 계정에는 사용하지 마세요.",
+    "vault_unavailable": "키링을 사용할 수 없어 세션 백업을 복원하지 않습니다.",
+    "headless": "QR 로그인에는 직접 볼 수 있는 브라우저 창이 필요합니다.",
+    "invalid_service": "서비스 이름에는 영문, 숫자, 하이픈, 밑줄만 사용할 수 있습니다.",
+    "window_closed": "로그인 창이 닫혔습니다.",
+    "browser_error": "브라우저를 시작하거나 연결하지 못했습니다. doctor에서 확인하세요.",
+    "login_error": "로그인 작업을 마치지 못했습니다. 브라우저에서 확인하세요.",
+    "not_running": "로그인 작업이 실행 중이 아닙니다.",
+}
+
+
+def valid_event_service(value) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value) is not None
+
+
+def _login_status(event: str, fields: dict) -> dict:
+    """Serialize only status: never admit arbitrary text, HTML, URLs or image data."""
+    record = {"event": event if event in LOGIN_EVENTS else "error"}
+    service = fields.get("service")
+    if valid_event_service(service):
+        record["service"] = service
+    if record["event"] in ("qr", "screen"):
+        record["browser_only"] = True
+    if record["event"] == "qr" and type(fields.get("n")) is int and fields["n"] > 0:
+        record["n"] = fields["n"]
+    if record["event"] == "logged_in" and type(fields.get("verified")) is bool:
+        record["verified"] = fields["verified"]
+    reason = fields.get("reason")
+    if isinstance(reason, str) and reason in LOGIN_MESSAGES:
+        record.update(reason=reason, message=LOGIN_MESSAGES[reason])
+    if record["event"] == "error" and "message" not in record:
+        record.update(reason="login_error", message=LOGIN_MESSAGES["login_error"])
+    http = fields.get("http_status")
+    if record["event"] == "error" and type(http) is int and 100 <= http <= 599:
+        record["http_status"] = http
+    return record
+
+
 class Emitter:
-    """이벤트를 JSON 줄(에이전트용) 또는 한국어 안내문(사람용)으로 내보낸다."""
+    """Print and optionally store login state, not data from the login page."""
 
     def __init__(self, as_json: bool, sink=None, log: Path | None = None):
         self.as_json = as_json
@@ -72,11 +116,10 @@ class Emitter:
         self.events: list[dict] = []
 
     def __call__(self, event: str, **fields) -> dict:
-        record = {"event": event, **{k: v for k, v in fields.items() if v not in (None, "", [])}}
+        record = _login_status(event, fields)
         self.events.append(record)
         line = json.dumps(record, ensure_ascii=False)
         if self.log is not None:
-            # 로그인 확인용 주소가 들어가므로 본인만 읽게 만든다.
             fd = os.open(self.log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
             with os.fdopen(fd, "a", encoding="utf-8") as fh:
                 fh.write(line + "\n")
@@ -90,34 +133,22 @@ class Emitter:
 
 
 def _human(r: dict) -> str:
-    name = r.get("label") or r.get("service") or ""
+    prefix = f"[{r['service']}] " if "service" in r else ""
     kind = r["event"]
     if kind == "qr":
-        lines = [f"\n[{name}] QR 코드가 준비됐습니다 ({r.get('n', 1)}번째). {r.get('app', '')}".rstrip()]
-        if r.get("ascii"):
-            lines.append(r["ascii"])
-        lines.append(f"  QR 이미지: {r.get('qr_png')}")
-        if r.get("qr_link"):
-            lines.append(f"  이 휴대폰에서 보고 있다면 QR을 찍는 대신 이 주소를 여세요: {r['qr_link']}")
-        if r.get("numbers"):
-            lines.append(f"  화면에 표시된 숫자: {', '.join(r['numbers'])} (앱에서 같은 숫자를 선택)")
-        if r.get("remaining"):
-            lines.append(f"  남은 시간: {r['remaining']}")
-        return "\n".join(lines)
+        return prefix + "QR 코드가 준비됐습니다. 열린 브라우저의 로그인 화면에서 직접 확인하세요."
     if kind == "screen":
-        extra = f" 숫자: {', '.join(r['numbers'])}" if r.get("numbers") else ""
-        note = f"\n  {r['message']}" if r.get("message") else ""
-        return f"[{name}] 화면이 바뀌었습니다.{extra}\n  화면 캡처: {r.get('screen_png')}\n  {r.get('text', '')[:200]}{note}"
+        text = prefix + "로그인 화면이 바뀌었습니다. 브라우저에서 직접 확인하세요."
+        return text + (" " + r["message"] if r.get("message") else "")
     if kind == "logged_in":
         mark = "" if r.get("verified", True) else " (검증은 못 했습니다. `muse-kr status`로 확인하세요)"
-        return f"[{name}] 로그인 완료{mark}"
+        return prefix + "로그인 완료" + mark
     if kind == "already_logged_in":
-        return f"[{name}] 이미 로그인되어 있습니다."
+        return prefix + "이미 로그인되어 있습니다."
     if kind == "timeout":
-        return f"[{name}] 시간 안에 로그인이 완료되지 않았습니다. 다시 실행해 주세요."
-    if kind == "error":
-        shot = f"\n  화면 캡처: {r['screen_png']}" if r.get("screen_png") else ""
-        return f"[{name}] 오류: {r.get('message')}{shot}"
-    if kind == "info":
-        return f"[{name}] {r.get('message')}" if name else str(r.get("message"))
+        return prefix + "시간 안에 로그인이 완료되지 않았습니다."
+    if kind == "pending":
+        return prefix + "아직 변화가 없습니다."
+    if kind in ("error", "info"):
+        return prefix + r["message"] if r.get("message") else ""
     return ""

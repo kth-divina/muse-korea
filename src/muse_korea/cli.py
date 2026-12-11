@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from . import __version__, browser, cron, flow, services, skill, vault
-from .core import Emitter, home, read_json, subdir, write_private
+from .core import Emitter, LOGIN_EVENTS, home, read_json, subdir, valid_event_service, write_private
 
 TERMINAL = {"logged_in", "already_logged_in", "timeout", "error"}
 
@@ -37,14 +37,16 @@ def _session(args):
 
 
 def _prepare(context, info, emit=None) -> None:
-    if info.get("warning") and emit:
-        emit("info", message=info["warning"])
+    if emit and info.get("sandbox") is False:
+        emit("info", reason="browser_unsandboxed")
+    elif emit and info.get("warning"):
+        emit("info", reason="browser_note")
     if info.get("external") or vault.policy() != "enabled":
         return
     if flow.needs_restore(info.get("started"), info.get("instance", ""), flow.seen_browser()):
         if vault.status() != "ready":
             if emit:
-                emit("info", message="키링을 사용할 수 없어 세션 백업을 복원하지 않습니다.")
+                emit("info", reason="vault_unavailable")
             return
         flow.restore_state(context)
     flow.remember_browser(info.get("instance", ""))
@@ -52,8 +54,13 @@ def _prepare(context, info, emit=None) -> None:
 
 # ---------------------------------------------------------------- login / wait
 
+def _run_file(name: str, suffix: str) -> Path:
+    # Use a new spool namespace; never open pre-upgrade login event files.
+    return subdir("run") / f"{name}.status-v2.{suffix}"
+
+
 def _events_file(name: str) -> Path:
-    return subdir("run") / f"{name}.jsonl"
+    return _run_file(name, "jsonl")
 
 
 def _read_events(name: str) -> list[dict]:
@@ -64,14 +71,16 @@ def _read_events(name: str) -> list[dict]:
     out = []
     for line in lines:
         try:
-            out.append(json.loads(line))
+            record = json.loads(line)
+            if isinstance(record, dict) and isinstance(record.get("event"), str) and record["event"] in LOGIN_EVENTS:
+                out.append(record)
         except ValueError:
             pass
     return out
 
 
 def _worker_alive(name: str) -> bool:
-    pid = read_json(subdir("run") / f"{name}.pid", {}).get("pid")
+    pid = read_json(_run_file(name, "pid"), {}).get("pid")
     if not pid:
         return False
     try:
@@ -83,7 +92,7 @@ def _worker_alive(name: str) -> bool:
 
 def _follow(name: str, timeout: float, as_json: bool) -> int:
     """백그라운드 로그인의 새 이벤트를 출력한다. 새 이벤트가 오거나 끝나면 바로 돌아온다."""
-    cursor_file = subdir("run") / f"{name}.cursor"
+    cursor_file = _run_file(name, "cursor")
     cursor = read_json(cursor_file, {}).get("n", 0)
     out = Emitter(as_json)
     deadline = time.time() + timeout
@@ -104,10 +113,10 @@ def _follow(name: str, timeout: float, as_json: bool) -> int:
                 return 0 if last.get("verified", True) else 3
             return {"already_logged_in": 0, "timeout": 2, "error": 1}[last["event"]]
         if not _worker_alive(name):
-            out("error", service=name, message="로그인 작업이 실행 중이 아닙니다. `muse-kr login` 을 다시 실행하세요.")
+            out("error", service=name, reason="not_running")
             return 1
         if time.time() >= deadline:
-            out("pending", service=name, message="아직 변화가 없습니다. `muse-kr wait` 를 다시 실행하세요.")
+            out("pending", service=name)
             return 0
         time.sleep(0.5)
 
@@ -116,36 +125,45 @@ def cmd_login(args) -> int:
     registry = services.load()
     service = _service(args, registry)
     as_json = _json_mode(args)
-    out_dir = Path(args.out).expanduser() if args.out else None
+    if not valid_event_service(service.name):
+        Emitter(as_json)("error", reason="invalid_service")
+        return 1
+    if args.headless and not args.worker:
+        Emitter(as_json)("error", service=service.name, reason="headless")
+        return 1
 
     if args.detach:
         log = _events_file(service.name)
-        write_private(log, "")  # QR 링크가 기록되므로 본인만 읽게 한다
-        (subdir("run") / f"{service.name}.cursor").write_text(json.dumps({"n": 0}))
+        write_private(log, "")
+        write_private(_run_file(service.name, "cursor"), json.dumps({"n": 0}))
         command = [sys.executable, "-m", "muse_korea", "login", service.name, "--worker", "--timeout", str(args.timeout)]
-        for flag, value in (("--url", args.url), ("--out", args.out)):
-            if value:
-                command += [flag, value]
-        command += [f for f, on in (("--force", args.force), ("--headless", args.headless)) if on]
+        if args.url:
+            command += ["--url", args.url]
+        if args.force:
+            command.append("--force")
         proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=open(home() / "login.log", "ab"), start_new_session=True)
-        (subdir("run") / f"{service.name}.pid").write_text(json.dumps({"pid": proc.pid}))
+                                stderr=subprocess.DEVNULL, start_new_session=True)
+        write_private(_run_file(service.name, "pid"), json.dumps({"pid": proc.pid}))
         return _follow(service.name, 60, as_json)
 
-    emit = Emitter(as_json and not args.worker, log=_events_file(service.name) if args.worker else None)
-    if args.worker:
-        emit.as_json, emit.sink = True, open(os.devnull, "w")
+    emit = Emitter(as_json, log=_events_file(service.name) if args.worker else None)
     try:
         with _session(args) as (context, info):
+            if info.get("headless") or args.headless:
+                emit("error", service=service.name, reason="headless")
+                return 1
             _prepare(context, info, emit)
-            return flow.login(context, service, emit, timeout=args.timeout, out=out_dir, force=args.force,
+            return flow.login(context, service, emit, timeout=args.timeout, force=args.force,
                               all_services=list(registry.values()))
-    except browser.BrowserError as exc:
-        emit("error", service=service.name, label=service.label, message=str(exc))
+    except browser.BrowserError:
+        emit("error", service=service.name, reason="browser_error")
         return 1
 
 
 def cmd_wait(args) -> int:
+    if not valid_event_service(args.service):
+        Emitter(_json_mode(args))("error", reason="invalid_service")
+        return 1
     return _follow(args.service, args.timeout, _json_mode(args))
 
 
@@ -357,12 +375,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     add("services", cmd_services, "지원 서비스 목록")
 
-    p = add("login", cmd_login, "QR 로그인: QR 이미지를 만들고 로그인될 때까지 기다린다")
+    p = add("login", cmd_login, "QR 로그인: 브라우저를 열고 로그인될 때까지 기다린다")
     p.add_argument("service", nargs="?", default="custom")
     p.add_argument("--url", help="목록에 없는 사이트의 로그인 주소")
     p.add_argument("--timeout", type=float, default=180, help="기다리는 시간(초), 기본 180")
-    p.add_argument("--out", help="QR 이미지를 저장할 폴더 (기본 ~/.config/muse-korea/qr)")
-    p.add_argument("--detach", action="store_true", help="백그라운드로 진행하고 첫 QR이 나오면 바로 돌아온다 (에이전트용)")
+    p.add_argument("--detach", action="store_true", help="백그라운드로 진행하고 상태 변화만 출력한다")
     p.add_argument("--force", action="store_true", help="이미 로그인돼 있어도 다시 로그인")
     p.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
 

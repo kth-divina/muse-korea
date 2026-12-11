@@ -18,15 +18,15 @@ Muse 한국팩. 네이버·카카오·쿠팡·정부24·코레일·캐치테이�
 </div>
 
 > Korean pack for Muse: one-line install, QR-code login to Korean services (Naver, Kakao, Coupang,
-> Gov24, Korail, CatchTable, Daangn), and persistent login sessions for an agent's browser. Works with any
-> agent that gives you a VM (Muse, ChatGPT Dots, GrokBot). Docs are in Korean.
+> Gov24, Korail, CatchTable, Daangn), and persistent login sessions for a dedicated browser.
+> The account owner must have access to the live login window. Docs are in Korean.
 
 개인이 만든 비공식 도구입니다. Muse나 각 서비스와 제휴한 것이 아닙니다.
 
 ## 왜 Muse에서 되나요
 
 Muse는 사용자마다 VM을 하나씩 줍니다. VM은 인터넷 건너편에 있는 내 전용 컴퓨터입니다.
-모니터도 키보드도 없지만 브라우저가 들어 있고 내 노트북을 꺼도 계속 켜져 있습니다.
+이 포크에서 로그인하려면 계정 소유자가 전용 브라우저 화면을 직접 열어 볼 수 있어야 합니다.
 
 그 컴퓨터 덕분에 이런 순서가 됩니다.
 
@@ -34,10 +34,7 @@ Muse는 사용자마다 VM을 하나씩 줍니다. VM은 인터넷 건너편에 
 2. 그 QR을 내 휴대폰으로 찍습니다. 비밀번호는 어디에도 입력하지 않습니다.
 3. 로그인은 VM의 브라우저에 남습니다. Muse는 그 브라우저로 기차표를 찾고 장을 봅니다.
 
-자기 컴퓨터가 없는 챗봇은 로그인해 둘 곳이 없어서 이렇게 못 합니다.
-`muse-kr`은 2번의 QR을 꺼내 주고 3번의 로그인이 풀리지 않게 지키는 도구입니다.
-
-Muse만 되는 것은 아닙니다. ChatGPT Dots나 GrokBot처럼 VM을 주는 에이전트라면 똑같이 쓸 수 있습니다.
+`muse-kr`은 전용 브라우저를 열고 로그인 상태를 확인합니다. 화면을 사용자에게 인계할 수 없는 환경에서는 QR 로그인에 사용할 수 없습니다.
 
 ## 구성
 
@@ -69,7 +66,7 @@ https://github.com/oswarld/muse-korea 진행해 줘.
 https://github.com/oswarld/muse-korea 를 설치하고 네이버 QR 로그인을 준비해 줘.
 ```
 
-그러면 QR 이미지를 채팅으로 보내 줍니다. 휴대폰으로 찍으면 끝입니다.
+이 포크에서는 QR 이미지를 채팅에 보내지 않습니다. 계정 소유자가 전용 브라우저 화면을 직접 열어 스캔합니다.
 
 #### 에이전트가 설치를 거절할 때
 
@@ -144,8 +141,7 @@ rm -rf ~/.config/muse-korea ~/.agents/skills/muse-korea
 muse-kr login naver
 ```
 
-로그인 화면에서 QR을 찾아 터미널에 그려 줍니다. 이미지 파일로도 저장합니다.
-휴대폰 앱으로 찍으면 로그인이 끝납니다. 비밀번호는 입력하지도 저장하지도 않습니다.
+QR과 확인 숫자는 열린 전용 브라우저에서만 확인합니다. 이 프로그램은 QR 링크, 로그인 캡처, 확인 숫자, 페이지 원문을 파일이나 터미널 출력으로 내보내지 않습니다. 비밀번호를 저장하는 기능은 없습니다.
 
 | 서비스 | 명령 | 스캔하는 앱 | QR 유효 시간 |
 | --- | --- | --- | --- |
@@ -160,46 +156,28 @@ muse-kr login naver
 | 그 밖의 사이트 | `muse-kr login --url <로그인 주소>` | 화면에 QR이 있으면 알아서 찾음 | |
 
 - QR이 만료되면 새 QR을 알아서 다시 만듭니다.
-- 네이버나 쿠팡은 화면에 뜬 숫자를 앱에서 골라야 합니다. 그 숫자도 같이 알려 줍니다.
+- 네이버나 쿠팡에서 확인 숫자가 필요한 경우, 사용자가 열린 브라우저에서 직접 확인합니다.
 - 코레일과 캐치테이블에는 자체 QR 로그인이 없어서 카카오·네이버 로그인 창을 거칩니다.
-
-### 휴대폰 하나로 쓸 때
-
-휴대폰 앱에서 에이전트와 대화하고 있으면 자기 화면에 뜬 QR을 찍을 수가 없습니다.
-그래서 QR과 함께 **누를 수 있는 링크**도 같이 옵니다. QR 안에 들어 있는 주소 그대로라서,
-누르면 QR을 찍었을 때와 같은 확인 화면이 그 휴대폰에서 열립니다.
-
-| 어디서 보고 있나 | 하는 일 |
-| --- | --- |
-| 휴대폰 | 에이전트가 보낸 링크를 누른다 |
-| PC, 태블릿 | 화면의 QR을 휴대폰으로 찍는다 |
-
-링크가 앱으로 넘어가지 않으면 이렇게 해 보세요.
-
-1. 링크를 길게 눌러 복사하고, 해당 앱(네이버 앱, 카카오톡) 안에서 엽니다.
-2. QR 이미지를 저장한 뒤 사진 앱에서 엽니다. 요즘 휴대폰은 사진 속 QR을 읽어 줍니다.
-3. PC나 태블릿에 같은 채팅을 띄워 놓고 휴대폰으로 찍습니다.
-
-터미널에서 직접 `muse-kr login`을 실행해도 QR 아래에 같은 주소가 나옵니다.
 
 ### 에이전트가 쓸 때
 
-기다리는 동안 QR을 사용자에게 보여 줘야 해서 두 단계로 나눴습니다. 출력은 JSON입니다.
-
 ```bash
-muse-kr login naver --detach     # 첫 QR이 나오면 바로 돌아옴
-muse-kr wait naver               # 다음 변화(새 QR, 화면 변경, 로그인 완료)까지 대기
+muse-kr login naver --detach
+muse-kr wait naver
 ```
 
 ```json
-{"event": "qr", "qr_png": "/…/qr/naver-qr.png", "qr_link": "https://nid.naver.com/nidlogin.qrcode?…",
- "screen_png": "/…/qr/naver-screen.png",
- "numbers": ["87"], "remaining": "02:58", "service": "naver", "label": "네이버"}
+{"event": "qr", "service": "naver", "browser_only": true, "n": 1}
 ```
 
-이벤트는 `qr`, `screen`, `pending`, `logged_in`, `already_logged_in`, `timeout`, `error`입니다.
-서비스가 접속을 막으면 `error`나 `screen`에 `reason`(`blocked`, `network_changed`)과 설명이 붙습니다.
-자세한 순서는 [SKILL.md](skills/muse-korea/SKILL.md)에 있습니다.
+`qr`과 `screen`은 상태 변경 알림입니다. 사용자가 전용 브라우저를 직접 볼 수 없으면 QR을
+캡처하거나 전달하지 말고, 해당 서비스가 제공하는 다른 공식 로그인 방법을 사용하세요.
+화면 없는 브라우저에서 QR 로그인은 지원하지 않으며, 이전 `--out` 옵션은 제거했습니다.
+
+백그라운드 작업은 상태 코드만 새 상태 파일에 기록합니다. 브라우저와 작업 프로세스의
+원본 진단 출력은 파일로 받지 않습니다. 이전 버전의 QR 이미지나 기록은 자동으로
+읽거나 삭제하지 않으므로 이미 있다면 별도로 정리하세요. 브라우저 자체 기록·캐시는
+이 프로그램의 상태 파일과 별도입니다.
 
 ## 로그인 유지
 
@@ -293,7 +271,7 @@ muse-kr logout naver
 | 명령 | 하는 일 |
 | --- | --- |
 | `muse-kr services` | 지원 서비스 목록 |
-| `muse-kr login <서비스>` | QR 로그인 (`--detach`, `--url`, `--timeout`, `--out`, `--force`) |
+| `muse-kr login <서비스>` | QR 로그인 (`--detach`, `--url`, `--timeout`, `--force`) |
 | `muse-kr wait <서비스>` | `--detach`로 시작한 로그인의 다음 변화 대기 |
 | `muse-kr status [서비스…]` | 로그인 상태 (`--offline`은 마지막 기록만) |
 | `muse-kr keepalive` | 세션 연장 (`--loop`, `--install`, `--uninstall`, `--interval`) |
@@ -317,8 +295,6 @@ muse-kr logout naver
 | 포크의 키링 백업과 복원 | Linux Secret Service에서 시험용 쿠키로만 확인. 외부 브라우저는 복원하지 않음 |
 | 접속 거부 알림 (`reason: blocked`) | 403을 돌려주는 시험 서버로 확인. 실제로 막힌 VM에서는 확인 못 함 |
 | 카카오 네트워크 변경 알림 (`reason: network_changed`) | 제보받은 문구로 만든 것. 실제 화면은 보지 못함 |
-| QR 안의 주소를 링크로 꺼내기 | 네이버·카카오·쿠팡·정부24·당근에서 `https` 주소인 것을 확인 |
-| 같은 휴대폰에서 그 링크를 눌러 로그인 | 아직 확인 못 함. 서비스에 따라 앱이 아니라 브라우저로 열릴 수 있음 |
 | Linux 컨테이너 (Debian arm64, 화면 없음, 일반 사용자, 영어 로캘) | 네이버·카카오·쿠팡·정부24·당근 QR이 나오는 것을 확인 |
 | Windows 실행 | 아직 돌려 보지 못함 |
 | Muse, ChatGPT Dots, GrokBot의 VM 안에서 실행 | 직접 돌려 보지 못함. Muse에서 브라우저가 뜨지 않는다는 제보를 받아 컨테이너에서 재현되는 원인 셋을 고쳤음. 그 뒤 네이버 로그인은 됐다가 풀렸고, 카카오와 쿠팡은 VM의 네트워크 때문에 막힌다는 제보가 있음 |
@@ -327,10 +303,9 @@ muse-kr logout naver
 화면이 없는 Linux에서는 가상 화면(Xvfb)을 띄웁니다. `muse-kr doctor`는 브라우저를 실제로 한 번 띄워 보고,
 안 뜨면 이유를 `problems`에 적습니다.
 
-VM에서 걸리던 세 가지는 이렇게 처리합니다.
+VM에서 실행할 때는 다음을 확인합니다.
 
-- 권한이 제한된 컨테이너에서는 Chromium 샌드박스가 동작하지 않아 브라우저가 바로 꺼집니다. 그 오류일 때만
-  `--no-sandbox`로 다시 띄우고 그 사실을 알립니다. 막으려면 `MUSE_KR_NO_SANDBOX=0`을 지정하세요.
+- 브라우저 격리 때문에 시작에 실패하더라도 자동으로 격리를 끄지 않습니다. 격리가 지원되는 전용 환경을 사용하세요.
 - VM에 프록시 환경변수가 있어도 내 컴퓨터의 디버깅 포트는 프록시를 거치지 않고 봅니다.
 - VM이 영어로 맞춰져 있어도 브라우저 언어를 한국어로 띄웁니다. 영어 화면이 오면 QR 버튼을 찾지 못합니다.
 

@@ -103,32 +103,6 @@ def alive(port: int) -> bool:
         return False
 
 
-SANDBOX_MARKS = ("No usable sandbox", "sandbox_host_linux", "Failed to move to new namespace",
-                 "setuid sandbox", "zygote_host_impl_linux")
-NOISE = ("dbus/", "crashpad", "cpufreq", "DevTools listening", "gpu/", "angle", "vaapi", "fontconfig")
-
-
-def sandbox_failed(log: str) -> bool:
-    return any(mark in log for mark in SANDBOX_MARKS)
-
-
-def explain(log: str) -> str:
-    """브라우저 로그에서 꺼진 이유를 한 줄로 고른다."""
-    import re
-
-    lib = re.search(r"error while loading shared libraries: (\S+?):", log)
-    if lib:
-        return f"필요한 라이브러리가 없습니다 ({lib.group(1)}). `python -m playwright install-deps chromium` 을 실행하세요."
-    if sandbox_failed(log):
-        return "이 환경에서는 Chromium 샌드박스를 쓸 수 없습니다 (권한이 제한된 컨테이너)."
-    if re.search(r"Missing X server|Unable to open X display|cannot open display", log, re.I):
-        return "화면(DISPLAY)에 연결하지 못했습니다. `apt-get install -y xvfb` 후 다시 시도하세요."
-    if re.search(r"SingletonLock|profile appears to be in use|Failed to create .*(profile|user data)", log, re.I):
-        return "프로필 폴더를 쓸 수 없습니다 (다른 브라우저가 쓰는 중이거나 쓰기 권한 없음)."
-    lines = [ln.strip() for ln in log.splitlines() if ln.strip() and not any(n in ln for n in NOISE)]
-    return lines[-1][:240] if lines else "브라우저가 아무 것도 남기지 않고 종료됐습니다."
-
-
 def _free_port(preferred: int) -> int:
     for port in (preferred, 0):
         with socket.socket() as sock:
@@ -175,8 +149,8 @@ def launch_args(binary: str, profile: Path, port: int, headless: bool, sandbox: 
         "--disable-session-crashed-bubble",
         "--hide-crash-restore-bubble",
     ]
-    if sys.platform.startswith("linux") and (not sandbox or (hasattr(os, "geteuid") and os.geteuid() == 0)):
-        args.append("--no-sandbox")  # root이거나 샌드박스를 쓸 수 없는 컨테이너에서만 붙인다
+    if sys.platform.startswith("linux") and not sandbox:
+        args.append("--no-sandbox")  # 명시적인 설정에서만 사용한다
     if headless:
         args.append("--headless=new")
     args.append("about:blank")
@@ -212,38 +186,25 @@ def start(headless: bool | None = None) -> dict:
 
     port = _free_port(int(os.environ.get("MUSE_KR_PORT") or DEFAULT_PORT))
     profile = subdir("profile")
-    log_path = home() / "browser.log"
-    # MUSE_KR_NO_SANDBOX: 1 이면 처음부터 끄고, 0 이면 끄지 않는다. 없으면 샌드박스 오류로 꺼졌을 때만 끈다.
-    choice = os.environ.get("MUSE_KR_NO_SANDBOX", "")
-    sandbox = choice != "1"
-    while True:
-        offset = log_path.stat().st_size if log_path.exists() else 0
-        with open(log_path, "ab") as log:
-            proc = subprocess.Popen(
-                launch_args(binary, profile, port, headless, sandbox),
-                stdout=log, stderr=log, stdin=subprocess.DEVNULL, env=env, start_new_session=True,
-            )
-        deadline = time.time() + 30
-        while time.time() < deadline and not alive(port) and proc.poll() is None:
-            time.sleep(0.25)
-        if alive(port):
-            break
+    # Raw browser diagnostics may include page URLs. Do not leave an output file
+    # owned by the browser after this command returns.
+    sandbox = not (sys.platform.startswith("linux") and os.environ.get("MUSE_KR_NO_SANDBOX") == "1")
+    if not sandbox:
+        warning = (warning + " " if warning else "") + "브라우저 격리가 명시적으로 꺼져 있습니다."
+    proc = subprocess.Popen(
+        launch_args(binary, profile, port, headless, sandbox),
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+        env=env, start_new_session=True,
+    )
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline and not alive(port) and proc.poll() is None:
+        time.sleep(0.25)
+    if not alive(port):
         exited = proc.poll() is not None
-        with open(log_path, "rb") as fh:
-            fh.seek(offset)
-            output = fh.read().decode("utf-8", "replace")
-        if exited and sandbox and choice != "0" and sandbox_failed(output):
-            sandbox = False
-            warning = (warning + " " if warning else "") + (
-                "이 환경에서는 Chromium 샌드박스를 쓸 수 없어 `--no-sandbox`로 띄웠습니다. "
-                "원하지 않으면 MUSE_KR_NO_SANDBOX=0 으로 끄세요.")
-            continue
-        _kill(proc.pid, xvfb_pid)
+        _kill(None if exited else proc.pid, xvfb_pid)
         if exited:
-            raise BrowserError(f"브라우저가 바로 종료됐습니다. {explain(output)} (전체 로그: {log_path})")
-        raise BrowserError(
-            f"브라우저는 떴지만 디버깅 포트({port})가 30초 안에 열리지 않았습니다. "
-            f"관리 정책이 원격 디버깅을 막고 있을 수 있습니다. MUSE_KR_BROWSER 로 다른 Chrome을 지정해 보세요. (전체 로그: {log_path})")
+            raise BrowserError("브라우저가 바로 종료됐습니다. 설치 상태, 화면, 프로필 권한 및 브라우저 격리 지원을 확인하세요.")
+        raise BrowserError("브라우저의 디버깅 연결을 준비하지 못했습니다. 브라우저 및 실행 환경을 확인하세요.")
     info = {
         "endpoint": f"http://127.0.0.1:{port}", "port": port, "pid": proc.pid, "xvfb_pid": xvfb_pid,
         "binary": binary, "headless": bool(headless), "sandbox": sandbox, "profile": str(profile),
@@ -348,9 +309,8 @@ def session(headless: bool | None = None):
     try:
         try:
             browser = pw.chromium.connect_over_cdp(info["endpoint"])
-        except Exception as exc:
-            reason = str(exc).splitlines()[0][:200]
-            raise BrowserError(f"브라우저에 연결하지 못했습니다 ({info['endpoint']}): {reason}") from exc
+        except Exception:
+            raise BrowserError("브라우저 디버깅 연결을 열지 못했습니다.") from None
         if not browser.contexts:
             raise BrowserError("브라우저에 기본 컨텍스트가 없습니다.")
         yield browser.contexts[0], info

@@ -251,19 +251,6 @@ def test_no_sandbox_only_when_asked(tmp_path, monkeypatch):
     assert "--no-sandbox" in launch_args("/bin/chrome", tmp_path, 9344, headless=False, sandbox=False)
 
 
-def test_explain_browser_exit():
-    sandbox = "[1:1:FATAL:content/browser/zygote_host/zygote_host_impl_linux.cc:128] No usable sandbox! If you are running on Ubuntu 23.10+"
-    assert browser.sandbox_failed(sandbox) and "샌드박스" in browser.explain(sandbox)
-    assert not browser.sandbox_failed("[ERROR:dbus/bus.cc:405] Failed to connect to the bus")
-    missing = "chrome: error while loading shared libraries: libnss3.so: cannot open shared object file"
-    assert "libnss3.so" in browser.explain(missing)
-    assert "화면" in browser.explain("[ERROR:ui/ozone/platform/x11/ozone_platform_x11.cc:249] Missing X server or $DISPLAY")
-    # 흔한 잡음(dbus, crashpad)은 건너뛰고 마지막 의미 있는 줄을 고른다
-    noisy = "something went wrong here\n[ERROR:dbus/bus.cc:405] Failed to connect to the bus\n"
-    assert browser.explain(noisy) == "something went wrong here"
-    assert browser.explain("")
-
-
 def test_local_port_bypasses_proxy(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "corp.example")
     monkeypatch.delenv("no_proxy", raising=False)
@@ -278,11 +265,11 @@ def test_emitter_json_and_human():
     emit = Emitter(True, sink=sink)
     emit("qr", service="naver", label="네이버", n=1, numbers=["87"], remaining="", ascii=None)
     record = json.loads(sink.getvalue())
-    assert record == {"event": "qr", "service": "naver", "label": "네이버", "n": 1, "numbers": ["87"]}
+    assert record == {"event": "qr", "service": "naver", "browser_only": True, "n": 1}
 
     sink = io.StringIO()
     Emitter(False, sink=sink)("qr", service="naver", label="네이버", n=1, numbers=["87"], qr_png="/tmp/q.png")
-    assert "87" in sink.getvalue() and "/tmp/q.png" in sink.getvalue()
+    assert "브라우저" in sink.getvalue() and "/tmp/q.png" not in sink.getvalue()
 
 
 def test_cli_parses_main_commands():

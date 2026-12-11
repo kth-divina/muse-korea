@@ -1,13 +1,14 @@
 """QR 로그인, 로그인 상태 확인, 세션 유지, 쿠키 저장·복원."""
 from __future__ import annotations
 
+import hashlib
 import re
 import time
 from pathlib import Path
 
 from . import qr, services as service_registry, vault
 from .browser import keep_one_tab
-from .core import home, now, read_json, subdir, write_json, write_private
+from .core import home, now, read_json, write_json
 from .services import Service
 
 EXPIRED = ("유효시간이 지났", "유효 시간이 지났", "만료되었", "만료됐", "시간이 초과", "시간 초과")
@@ -19,7 +20,7 @@ HINTS = {
     "blocked": "서비스가 이 컴퓨터의 접속을 거부했습니다. VM·데이터센터 IP나 헤드리스 브라우저를 막는 서비스에서 생깁니다. "
                "muse-kr 은 차단을 우회하지 않습니다. 다른 네트워크의 컴퓨터에서 쓰거나, 이 환경에서는 이 서비스를 쓸 수 없다고 사용자에게 알리세요.",
     "network_changed": "서비스가 접속 네트워크가 바뀐 것을 감지했습니다. 나가는 IP가 요청마다 달라지는 프록시 환경(VM)에서 생깁니다. "
-                       "muse-kr 로는 해결할 수 없습니다. 화면 캡처를 사용자에게 보여 주고 어떻게 할지 물으세요.",
+                       "muse-kr 로는 해결할 수 없습니다. 사용자가 열린 브라우저에서 직접 화면을 확인하도록 안내하세요.",
     "not_ready": "페이지가 다 그려지지 않아 판단하지 못했습니다. 잠시 뒤 다시 확인하세요.",
     "error": "페이지를 열지 못했습니다. 네트워크 연결을 확인하세요.",
 }
@@ -236,13 +237,10 @@ def _shot(page, full: bool = False) -> bytes:
     return page.screenshot(full_page=full, timeout=15000)
 
 
-def login(context, service: Service, emit, timeout: float = 180, out: Path | None = None,
+def login(context, service: Service, emit, timeout: float = 180,
           force: bool = False, all_services=None) -> int:
     """QR을 띄우고 로그인될 때까지 기다린다. 0 성공, 2 시간 초과, 3 검증 못 함, 1 오류."""
-    base = {"service": service.name, "label": service.label}
-    out = out or subdir("qr")
-    out.mkdir(parents=True, exist_ok=True)
-    qr_png, screen_png = out / f"{service.name}-qr.png", out / f"{service.name}-screen.png"
+    base = {"service": service.name}
 
     if not force and service.name != "custom" and check(context, service):
         mark(service, logged_in_at=read_json(meta_path(), {}).get(service.name, {}).get("logged_in_at") or now(),
@@ -257,22 +255,17 @@ def login(context, service: Service, emit, timeout: float = 180, out: Path | Non
     try:
         active, status = _open(context, service, main, known)
         if refused(status):  # 막힌 화면을 붙잡고 기다리지 않는다. 바로 멈추고 알린다.
-            try:
-                write_private(screen_png, _shot(main))
-                shown = {"screen_png": str(screen_png)}
-            except Exception:
-                shown = {}
-            emit("error", reason="blocked", http_status=status, message=HINTS["blocked"], **shown, **base)
+            emit("error", reason="blocked", http_status=status, **base)
             return 1
         deadline = time.time() + timeout
-        last_payload, last_sig, last_screen_at, last_notice = None, None, 0.0, ""
+        last_digest, last_sig, last_screen_at, last_notice = None, None, 0.0, ""
         count, away, qr_seen_at, started = 0, 0, 0.0, time.time()
 
         while time.time() < deadline:
             if active.is_closed():
                 active = main
             if main.is_closed():
-                emit("error", message="로그인 창이 닫혔습니다.", **base)
+                emit("error", reason="window_closed", **base)
                 return 1
             active = _newest(context, known, active)
 
@@ -291,37 +284,29 @@ def login(context, service: Service, emit, timeout: float = 180, out: Path | Non
                 found = qr.find_qr(png)
                 if not found and count == 0:  # 화면 아래쪽에 있을 수 있다
                     whole = _shot(active, full=True)
-                    if qr.find_qr(whole):
-                        png, found = whole, qr.find_qr(whole)
+                    found = qr.find_qr(whole)
                 text = active.inner_text("body", timeout=5000)
             except Exception:
                 time.sleep(POLL)
                 continue
             lines = qr.focus(text)
             sig = qr.signature(" ".join(lines))
-            hints = {"numbers": qr.numbers(lines), "remaining": qr.remaining(lines)}
 
             seen = notice(text)
-            if seen and seen != last_notice:  # QR이 아직 보여도 차단 안내는 한 번 알린다
-                write_private(screen_png, png)
-                emit("screen", reason=seen, message=HINTS[seen], screen_png=str(screen_png),
-                     text=" / ".join(lines)[:500], **base)
+            if seen and seen != last_notice:  # Only a fixed reason code may leave the browser flow.
+                emit("screen", reason=seen, **base)
                 last_sig, last_screen_at = sig, time.time()
             last_notice = seen
 
-            if found and found[0] != last_payload:
-                last_payload, count, qr_seen_at = found[0], count + 1, time.time()
-                write_private(qr_png, qr.crop_qr(png, found[1]))
-                write_private(screen_png, png)
-                emit("qr", n=count, qr_png=str(qr_png), qr_link=qr.link(found[0]), screen_png=str(screen_png),
-                     app=service.app, ascii=None if emit.as_json else qr.ascii_qr(found[0]), **hints, **base)
+            digest = hashlib.sha256(found[0].encode()).digest() if found else None
+            if found and digest != last_digest:
+                last_digest, count, qr_seen_at = digest, count + 1, time.time()
+                emit("qr", n=count, **base)
                 last_sig, last_screen_at = sig, time.time()
             elif found:
                 qr_seen_at = time.time()
             elif sig != last_sig and time.time() - last_screen_at > 4 and time.time() - started > 6:
-                # QR이 사라지고 화면이 바뀜: 숫자 선택, 추가 확인, 오류 안내 등
-                write_private(screen_png, png)
-                emit("screen", screen_png=str(screen_png), text=" / ".join(lines)[:500], **hints, **base)
+                emit("screen", **base)
                 last_sig, last_screen_at = sig, time.time()
 
             if not found and count and any(m in text for m in EXPIRED) and time.time() - qr_seen_at > 3:
@@ -335,8 +320,8 @@ def login(context, service: Service, emit, timeout: float = 180, out: Path | Non
 
         emit("timeout", **base)
         return 2
-    except Exception as exc:
-        emit("error", message=str(exc).splitlines()[0][:300], **base)
+    except Exception:
+        emit("error", reason="login_error", **base)
         return 1
     finally:
         for page in known - initial:  # 우리가 연 로그인 탭과 팝업만 닫는다
