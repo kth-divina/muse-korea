@@ -54,9 +54,13 @@ muse-kr login naver --detach     # naver | kakao | coupang | gov24 | korail | ca
 2. `muse-kr wait naver --timeout 120`을 실행한다. 변화가 생기면 바로 돌아온다.
    - `qr`: QR이 새로 만들어졌다. 새 이미지와 새 `qr_link`를 다시 보여 준다.
    - `screen`: 화면이 바뀌었다. `screen_png`와 `numbers`, `text`를 전달한다.
+     `reason`이 있으면 서비스가 로그인을 막고 있다는 뜻이다. `message`와 `screen_png`를 사용자에게
+     보여 주고 어떻게 할지 묻는다.
    - `pending`: 아직 변화 없음. `wait`를 다시 실행한다.
    - `logged_in` / `already_logged_in`: 끝. `verified: false`면 `muse-kr status`로 확인한다.
    - `timeout`, `error`: 사용자에게 알리고 `login`부터 다시 한다.
+     단, `error`에 `reason: "blocked"`가 있으면 서비스가 이 컴퓨터의 접속을 거부한 것이다.
+     다시 시도해도 같다. 되풀이하지 말고 `message`를 그대로 전한다.
 3. 종료 코드: 0 진행 중 또는 성공, 1 오류, 2 시간 초과, 3 로그인은 된 듯하나 검증 못 함.
 
 목록에 없는 사이트는 `muse-kr login --url <로그인 주소> --detach`로 같은 순서를 쓴다.
@@ -73,6 +77,9 @@ muse-kr keepalive --install    # 20분마다 자동 실행 (crontab). --uninstal
 `keepalive`가 종료 코드 4를 내거나 결과에 `expired`가 있으면, 그 서비스는
 사용자에게 다시 QR 로그인을 부탁한다. crontab이 없으면
 `nohup muse-kr keepalive --loop >/dev/null 2>&1 &`를 쓴다.
+
+`unknown`에는 `reason`과 `hint`가 붙는다. `blocked`는 서비스가 접속을 거부했다는 뜻이고,
+`http_5xx`나 `error`는 일시적인 오류일 수 있다. `hint`를 사용자에게 그대로 전한다.
 
 ## 4. 로그인된 브라우저 쓰기
 
@@ -100,7 +107,10 @@ muse-kr keepalive --install    # 20분마다 자동 실행 (crontab). --uninstal
 
 | 증상 | 조치 |
 | --- | --- |
-| 네이버 "네트워크 환경이 불안정합니다", 쿠팡 "Access Denied" | 헤드리스로 실행 중이다. `muse-kr doctor`를 보고 Xvfb를 설치한 뒤 `muse-kr browser stop` 후 다시 시도 |
+| 네이버 "네트워크 환경이 불안정합니다", 쿠팡 "Access Denied" | 먼저 `muse-kr doctor`를 본다. 화면도 Xvfb도 없으면 헤드리스라서 막힌 것이니 Xvfb를 설치하고 `muse-kr browser stop` 후 다시 시도 |
+| 화면(Xvfb)이 있는데도 `reason: "blocked"`, "Access Denied" | 서비스가 이 VM의 IP를 막고 있다. 프록시를 바꾸거나 브라우저를 위장하는 식으로 넘기려 하지 않는다. 이 환경에서는 그 서비스를 쓸 수 없다고 사용자에게 알린다 |
+| 카카오 "네트워크 정보가 변경" 안내, `reason: "network_changed"`, 스캔했는데 화면이 안 넘어감 | VM의 나가는 IP가 요청마다 바뀌어 서비스가 로그인을 멈춘 것이다. 고칠 수 없다. 화면 캡처와 함께 사용자에게 알린다 |
+| 로그인됐던 서비스가 `logged_out`으로 바뀜 | 브라우저가 꺼졌던 것이면 다음 명령에서 쿠키가 자동으로 되살아난다. 그래도 `logged_out`이면 서비스가 로그인을 푼 것이다 (IP 변경, 세션 만료). 원인을 짐작해 단정하지 말고, 다시 QR 로그인을 부탁한다 |
 | 화면 캡처의 한글이 네모로 나옴 | `apt-get install -y fonts-noto-cjk` |
 | `qr` 이벤트 없이 `screen`만 옴 | 사이트 화면이 바뀌었을 수 있다. `screen_png`를 확인하고 사용자에게 알린다 |
 | "브라우저가 바로 종료됐습니다" | 오류 문장에 이유가 함께 나온다. 그 이유와 `muse-kr doctor` 결과를 사용자에게 그대로 전한다. 짐작으로 원인을 말하지 않는다 |

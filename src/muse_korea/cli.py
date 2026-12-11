@@ -39,8 +39,10 @@ def _session(args):
 def _prepare(context, info, emit=None) -> None:
     if info.get("warning") and emit:
         emit("info", message=info["warning"])
-    if info.get("started"):
-        flow.restore_state(context)  # 브라우저를 새로 띄웠으면 저장해 둔 세션 쿠키를 되살린다
+    # 브라우저가 새로 켜졌으면(우리가 띄웠든 밖에서 다시 켜졌든) 저장해 둔 세션 쿠키를 되살린다.
+    if flow.needs_restore(info.get("started"), info.get("instance", ""), flow.seen_browser()):
+        flow.restore_state(context)
+    flow.remember_browser(info.get("instance", ""))
 
 
 # ---------------------------------------------------------------- login / wait
@@ -168,16 +170,18 @@ def cmd_status(args) -> int:
         with _session(args) as (context, info):
             _prepare(context, info)
             for n in names:
-                state = flow.check(context, registry[n])
+                state, reason = flow.probe(context, registry[n])
                 status = {True: "ok", False: "logged_out", None: "unknown"}[state]
                 rows.append({"service": n, "label": registry[n].label, "status": status,
-                             "logged_in_at": meta.get(n, {}).get("logged_in_at")})
+                             "logged_in_at": meta.get(n, {}).get("logged_in_at"), **flow.why(reason)})
+            flow.save_state(context, list(registry.values()))  # 강제 종료에 대비해 볼 때마다 저장해 둔다
     if _json_mode(args):
         _print(rows)
     else:
         words = {"ok": "로그인됨", "logged_out": "로그아웃됨", "expired": "만료됨", "unknown": "확인 불가", "never": "기록 없음"}
         for row in rows:
-            print(f"{row['label']:6} {words.get(row.get('status'), row.get('status'))}")
+            hint = f" - {row['hint']}" if row.get("hint") else ""
+            print(f"{row['label']:6} {words.get(row.get('status'), row.get('status'))}{hint}")
     return 0
 
 
@@ -245,6 +249,7 @@ def cmd_logout(args) -> int:
     registry = services.load()
     service = _service(args, registry)
     with _session(args) as (context, info):
+        _prepare(context, info)  # 되살리지 않고 저장하면 다른 서비스의 세션 쿠키가 저장본에서 빠진다
         flow.logout(context, service, list(registry.values()))
     print(f"{service.label}: 이 브라우저의 로그인 정보를 지웠습니다.")
     return 0
@@ -253,13 +258,13 @@ def cmd_logout(args) -> int:
 def cmd_browser(args) -> int:
     if args.action == "start":
         info = browser.start(headless=True if args.headless else None)
-        if info.get("started"):
-            with browser.session() as (context, _):
-                flow.restore_state(context)
+        with browser.session() as (context, seen):
+            _prepare(context, {**seen, "started": info.get("started")})
         _print(info)
     elif args.action == "stop":
         if not browser.external_endpoint() and browser.status().get("running"):
-            with browser.session() as (context, _):
+            with browser.session() as (context, seen):
+                _prepare(context, seen)
                 flow.save_state(context, list(services.load().values()))
         print("브라우저를 종료했습니다." if browser.stop() else "실행 중인 브라우저가 없습니다.")
     else:
@@ -290,6 +295,13 @@ def doctor() -> dict:
         "claude": shutil.which("claude"),
         "codex": shutil.which("codex"),
     }
+    if any(os.environ.get(k) for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")):
+        # 고칠 수 있는 문제가 아니라서 problems 가 아니라 참고로만 알린다. 프록시 주소는 적지 않는다.
+        report["proxy"] = True
+        report["network_note"] = (
+            "이 환경은 프록시를 거쳐 나갑니다. 나가는 IP가 바뀌거나 데이터센터 IP이면 서비스가 로그인을 풀거나 "
+            "접속을 거부할 수 있습니다 (예: 네이버 로그인 풀림, 카카오 '네트워크 변경' 안내, 쿠팡 Access Denied). "
+            "muse-kr 로는 해결할 수 없습니다.")
     problems = []
     # 찾기만 하고 끝내면 "검사는 통과했는데 실제로는 안 뜨는" 일이 생긴다. 드라이버와 브라우저를 직접 띄워 본다.
     failure = browser.driver_error()

@@ -1,6 +1,7 @@
 """QR 로그인, 로그인 상태 확인, 세션 유지, 쿠키 저장·복원."""
 from __future__ import annotations
 
+import re
 import time
 from pathlib import Path
 
@@ -11,6 +12,31 @@ from .services import Service
 
 EXPIRED = ("유효시간이 지났", "유효 시간이 지났", "만료되었", "만료됐", "시간이 초과", "시간 초과")
 POLL = 1.5
+
+# 서비스가 이 컴퓨터를 막은 경우. muse-kr 은 우회하지 않고, 무슨 일인지만 알린다.
+REFUSED_STATUS = (403, 429)
+HINTS = {
+    "blocked": "서비스가 이 컴퓨터의 접속을 거부했습니다. VM·데이터센터 IP나 헤드리스 브라우저를 막는 서비스에서 생깁니다. "
+               "muse-kr 은 차단을 우회하지 않습니다. 다른 네트워크의 컴퓨터에서 쓰거나, 이 환경에서는 이 서비스를 쓸 수 없다고 사용자에게 알리세요.",
+    "network_changed": "서비스가 접속 네트워크가 바뀐 것을 감지했습니다. 나가는 IP가 요청마다 달라지는 프록시 환경(VM)에서 생깁니다. "
+                       "muse-kr 로는 해결할 수 없습니다. 화면 캡처를 사용자에게 보여 주고 어떻게 할지 물으세요.",
+    "not_ready": "페이지가 다 그려지지 않아 판단하지 못했습니다. 잠시 뒤 다시 확인하세요.",
+    "error": "페이지를 열지 못했습니다. 네트워크 연결을 확인하세요.",
+}
+
+
+def refused(status: int, text: str = "") -> bool:
+    """서버가 접속을 거부했는가. 쿠팡은 막은 IP에 403과 'Access Denied' 화면을 준다."""
+    return status in REFUSED_STATUS or text.strip()[:200].lower().startswith("access denied")
+
+
+def notice(text: str) -> str:
+    """화면 글자에서 우리가 풀 수 없는 차단 안내를 알아본다. 없으면 빈 문자열."""
+    if refused(0, text):
+        return "blocked"
+    if re.search(r"네트워크[^.\n]{0,15}(변경|바뀌|바뀐)", text):
+        return "network_changed"
+    return ""
 
 
 # ---------------------------------------------------------------- 쿠키 저장·복원
@@ -30,8 +56,28 @@ def owned(cookies: list[dict], services) -> list[dict]:
 
 def save_state(context, services) -> int:
     cookies = owned(context.cookies(), services)
-    write_json(state_path(), {"saved_at": now(), "cookies": cookies})
+    seen = read_json(state_path(), {}).get("browser")
+    write_json(state_path(), {"saved_at": now(), "cookies": cookies, **({"browser": seen} if seen else {})})
     return len(cookies)
+
+
+def needs_restore(started: bool, instance: str, seen: str | None) -> bool:
+    """브라우저가 새로 켜졌으면 저장해 둔 쿠키를 되살려야 한다.
+
+    우리가 방금 띄웠거나(started), 지난번에 본 브라우저와 식별자가 다르면 새로 켜진 것이다.
+    MUSE_KR_CDP_URL 로 붙는 외부 브라우저는 우리가 띄우지 않으므로 식별자로만 알 수 있다.
+    """
+    return bool(started) or bool(instance and instance != seen)
+
+
+def seen_browser() -> str | None:
+    return read_json(state_path(), {}).get("browser")
+
+
+def remember_browser(instance: str) -> None:
+    state = read_json(state_path(), {})
+    if instance and state.get("browser") != instance:
+        write_json(state_path(), {**state, "browser": instance})
 
 
 def restorable(saved: list[dict], present: list[dict], at: float | None = None) -> list[dict]:
@@ -73,35 +119,51 @@ def mark(service: Service, **fields) -> None:
 
 # ---------------------------------------------------------------- 상태 확인
 
-def check(context, service: Service, click: bool = False):
-    """로그인 상태면 True, 아니면 False, 판단할 수 없으면(차단·오류) None."""
+def probe(context, service: Service, click: bool = False) -> tuple[bool | None, str]:
+    """(상태, 이유). 상태는 로그인이면 True, 아니면 False, 판단할 수 없으면 None 이고 그때 이유가 붙는다."""
     page = context.new_page()
     try:
         response = page.goto(service.check_url, wait_until="domcontentloaded", timeout=30000)
         page.wait_for_timeout(2500)  # 스크립트로 튕기는 사이트를 기다린다
-        if response is not None and response.status >= 400:
-            return None
+        status = response.status if response is not None else 0
+        if status >= 400:
+            return None, "blocked" if refused(status) else f"http_{status}"
         if service.on_login_page(page.url):
-            return False
+            return False, ""
+        if refused(0, page.inner_text("body")):
+            return None, "blocked"
         if service.ready_text:  # 늦게 그려지는 화면은 기준 글자가 보일 때까지 기다린다
             deadline = time.time() + 8
             while service.ready_text not in page.inner_text("body"):
                 if time.time() >= deadline:
-                    return None
+                    return None, "not_ready"
                 page.wait_for_timeout(400)
         if service.out_selector and page.locator(service.out_selector).count():
-            return False
+            return False, ""
         if click:
             for text in service.keepalive_click:
                 _click(page, text, wait=0)
         if service.in_text:
-            return service.in_text in page.inner_text("body")
-        return True
+            return service.in_text in page.inner_text("body"), ""
+        return True, ""
     except Exception:
-        return None
+        return None, "error"
     finally:
         keep_one_tab(context, page)
         page.close()
+
+
+def check(context, service: Service, click: bool = False):
+    """로그인 상태면 True, 아니면 False, 판단할 수 없으면(차단·오류) None."""
+    return probe(context, service, click)[0]
+
+
+def why(reason: str) -> dict:
+    """판단하지 못한 이유를 결과에 붙일 필드로 만든다."""
+    if not reason:
+        return {}
+    hint = HINTS.get(reason) or (f"서버가 오류를 돌려줬습니다 (HTTP {reason[5:]})." if reason.startswith("http_") else "")
+    return {"reason": reason, **({"hint": hint} if hint else {})}
 
 
 def keepalive(context, services: list[Service]) -> list[dict]:
@@ -111,13 +173,13 @@ def keepalive(context, services: list[Service]) -> list[dict]:
     for service in services:
         if not meta.get(service.name, {}).get("logged_in_at"):
             continue
-        state = check(context, service, click=True)
+        state, reason = probe(context, service, click=True)
         status = {True: "ok", False: "expired", None: "unknown"}[state]
         fields = {"last_check": now(), "status": status}
         if state:
             fields["last_ok"] = now()
         mark(service, **fields)
-        out.append({"service": service.name, "label": service.label, "status": status})
+        out.append({"service": service.name, "label": service.label, "status": status, **why(reason)})
     return out
 
 
@@ -158,14 +220,18 @@ def _newest(context, known: set, fallback):
 
 
 def _open(context, service: Service, main, known: set):
-    main.goto(service.login_url, wait_until="domcontentloaded", timeout=30000)
+    """로그인 화면을 열고 QR 화면까지 눌러 들어간다. (지금 볼 창, 첫 응답의 HTTP 상태) 를 돌려준다."""
+    response = main.goto(service.login_url, wait_until="domcontentloaded", timeout=30000)
+    status = response.status if response is not None else 0
     main.wait_for_timeout(1500)
     active = main
+    if refused(status):
+        return active, status
     for text in service.steps:
         if _click(active, text):
             active.wait_for_timeout(1500)
             active = _newest(context, known, active)
-    return active
+    return active, status
 
 
 def _shot(page, full: bool = False) -> bytes:
@@ -191,9 +257,17 @@ def login(context, service: Service, emit, timeout: float = 180, out: Path | Non
     main = context.new_page()
     known.add(main)
     try:
-        active = _open(context, service, main, known)
+        active, status = _open(context, service, main, known)
+        if refused(status):  # 막힌 화면을 붙잡고 기다리지 않는다. 바로 멈추고 알린다.
+            try:
+                write_private(screen_png, _shot(main))
+                shown = {"screen_png": str(screen_png)}
+            except Exception:
+                shown = {}
+            emit("error", reason="blocked", http_status=status, message=HINTS["blocked"], **shown, **base)
+            return 1
         deadline = time.time() + timeout
-        last_payload, last_sig, last_screen_at = None, None, 0.0
+        last_payload, last_sig, last_screen_at, last_notice = None, None, 0.0, ""
         count, away, qr_seen_at, started = 0, 0, 0.0, time.time()
 
         while time.time() < deadline:
@@ -229,6 +303,14 @@ def login(context, service: Service, emit, timeout: float = 180, out: Path | Non
             sig = qr.signature(" ".join(lines))
             hints = {"numbers": qr.numbers(lines), "remaining": qr.remaining(lines)}
 
+            seen = notice(text)
+            if seen and seen != last_notice:  # QR이 아직 보여도 차단 안내는 한 번 알린다
+                write_private(screen_png, png)
+                emit("screen", reason=seen, message=HINTS[seen], screen_png=str(screen_png),
+                     text=" / ".join(lines)[:500], **base)
+                last_sig, last_screen_at = sig, time.time()
+            last_notice = seen
+
             if found and found[0] != last_payload:
                 last_payload, count, qr_seen_at = found[0], count + 1, time.time()
                 write_private(qr_png, qr.crop_qr(png, found[1]))
@@ -249,7 +331,7 @@ def login(context, service: Service, emit, timeout: float = 180, out: Path | Non
                 # refresh 는 차례로 모두 누른다 (예: 안내 창 "확인" → "재시도").
                 clicked = [_click(active, t, wait=0 if i == 0 else 1.5) for i, t in enumerate(service.refresh)]
                 if not any(clicked):
-                    active = _open(context, service, main, known)
+                    active, _ = _open(context, service, main, known)
                 qr_seen_at = time.time()
             time.sleep(POLL)
 

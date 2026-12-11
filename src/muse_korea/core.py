@@ -106,7 +106,8 @@ def _human(r: dict) -> str:
         return "\n".join(lines)
     if kind == "screen":
         extra = f" 숫자: {', '.join(r['numbers'])}" if r.get("numbers") else ""
-        return f"[{name}] 화면이 바뀌었습니다.{extra}\n  화면 캡처: {r.get('screen_png')}\n  {r.get('text', '')[:200]}"
+        note = f"\n  {r['message']}" if r.get("message") else ""
+        return f"[{name}] 화면이 바뀌었습니다.{extra}\n  화면 캡처: {r.get('screen_png')}\n  {r.get('text', '')[:200]}{note}"
     if kind == "logged_in":
         mark = "" if r.get("verified", True) else " (검증은 못 했습니다. `muse-kr status`로 확인하세요)"
         return f"[{name}] 로그인 완료{mark}"
@@ -115,7 +116,8 @@ def _human(r: dict) -> str:
     if kind == "timeout":
         return f"[{name}] 시간 안에 로그인이 완료되지 않았습니다. 다시 실행해 주세요."
     if kind == "error":
-        return f"[{name}] 오류: {r.get('message')}"
+        shot = f"\n  화면 캡처: {r['screen_png']}" if r.get("screen_png") else ""
+        return f"[{name}] 오류: {r.get('message')}{shot}"
     if kind == "info":
         return f"[{name}] {r.get('message')}" if name else str(r.get("message"))
     return ""

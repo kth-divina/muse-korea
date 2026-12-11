@@ -83,6 +83,18 @@ def bypass_proxy_for_local() -> None:
         os.environ[key] = ",".join(hosts + [h for h in ("127.0.0.1", "localhost") if h not in hosts])
 
 
+def instance_id(endpoint: str) -> str:
+    """브라우저가 켜질 때마다 새로 생기는 식별자. 브라우저가 다시 켜졌는지 알아보는 데 쓴다."""
+    if endpoint.startswith(("ws://", "wss://")):
+        return endpoint.rstrip("/").rsplit("/", 1)[-1]
+    try:
+        with _DIRECT.open(endpoint.rstrip("/") + "/json/version", timeout=3) as resp:
+            url = json.loads(resp.read().decode("utf-8")).get("webSocketDebuggerUrl", "")
+        return url.rstrip("/").rsplit("/", 1)[-1]
+    except Exception:
+        return ""
+
+
 def alive(port: int) -> bool:
     try:
         with _DIRECT.open(f"http://127.0.0.1:{port}/json/version", timeout=1.5) as resp:
@@ -335,6 +347,7 @@ def session(headless: bool | None = None):
 
     info = start(headless)
     ensure_tab(info["endpoint"])
+    info = {**info, "instance": instance_id(info["endpoint"])}
     pw = sync_playwright().start()
     try:
         try:

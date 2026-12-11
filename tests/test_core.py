@@ -180,6 +180,42 @@ class FakeContext:
         return self._cookies
 
 
+def test_restore_when_browser_was_restarted():
+    # 우리가 방금 띄웠거나, 지난번에 본 브라우저와 식별자가 다르면 새로 켜진 것이다.
+    assert flow.needs_restore(True, "", None)
+    assert flow.needs_restore(False, "new", "old")  # 외부 브라우저(MUSE_KR_CDP_URL)가 다시 켜진 경우
+    assert flow.needs_restore(False, "first", None)
+    assert not flow.needs_restore(False, "same", "same")
+    assert not flow.needs_restore(False, "", "old")  # 식별자를 알 수 없으면 건드리지 않는다
+
+
+def test_saving_cookies_keeps_seen_browser():
+    registry = list(services.load().values())
+    flow.remember_browser("abc")
+    flow.save_state(FakeContext([{"name": "s", "value": "1", "domain": ".naver.com", "path": "/"}]), registry)
+    assert flow.seen_browser() == "abc"
+    flow.remember_browser("")  # 빈 값으로 덮어쓰지 않는다
+    assert flow.seen_browser() == "abc"
+    assert stat.S_IMODE(os.stat(flow.state_path()).st_mode) == 0o600
+
+
+def test_browser_instance_from_websocket_url():
+    assert browser.instance_id("ws://127.0.0.1:9222/devtools/browser/1b2c-3d") == "1b2c-3d"
+    assert browser.instance_id("http://127.0.0.1:1") == ""  # 연결할 수 없으면 빈 값
+
+
+def test_refused_and_notices():
+    assert flow.refused(403) and flow.refused(429)
+    assert not flow.refused(200) and not flow.refused(404) and not flow.refused(0, "QR코드 로그인")
+    assert flow.refused(0, "Access Denied\nYou don't have permission to access this server.")
+    assert flow.notice("Access Denied") == "blocked"
+    assert flow.notice("네트워크 정보가 변경되어 로그인을 진행할 수 없습니다.") == "network_changed"
+    assert flow.notice("QR코드 로그인 / 남은 시간 04:59") == ""
+    assert flow.why("") == {}
+    assert flow.why("blocked")["reason"] == "blocked" and "우회하지 않습니다" in flow.why("blocked")["hint"]
+    assert "502" in flow.why("http_502")["hint"]
+
+
 def test_cookie_export_formats():
     context = FakeContext([
         {"name": "A", "value": "1", "domain": ".naver.com", "path": "/", "secure": True, "expires": 1999999999.5},
