@@ -5,7 +5,7 @@
 ## 이 저장소를 쓰려면
 
 ```bash
-uv tool install https://github.com/oswarld/muse-korea/archive/refs/heads/main.tar.gz
+uv tool install https://github.com/kth-divina/muse-korea/archive/refs/heads/main.tar.gz
 muse-kr setup         # Chrome이 없으면 Chromium을 받고, 스킬 문서를 복사한다
 muse-kr doctor        # problems 가 [] 이면 준비 끝
 ```

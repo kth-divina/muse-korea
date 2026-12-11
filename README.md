@@ -8,7 +8,7 @@ Muse 한국팩. 네이버·카카오·쿠팡·정부24·코레일·캐치테이�
 
 <p>
 <img alt="version" src="https://img.shields.io/badge/version-v1.0.0-b5403a?labelColor=1f2328">
-<a href="https://github.com/oswarld/muse-korea/actions/workflows/test.yml"><img alt="tests" src="https://img.shields.io/github/actions/workflow/status/oswarld/muse-korea/test.yml?branch=main&label=tests&labelColor=1f2328"></a>
+<a href="https://github.com/kth-divina/muse-korea/actions/workflows/test.yml"><img alt="tests" src="https://img.shields.io/github/actions/workflow/status/kth-divina/muse-korea/test.yml?branch=main&label=tests&labelColor=1f2328"></a>
 <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-Apache--2.0-4c8eda?labelColor=1f2328"></a>
 <img alt="Python" src="https://img.shields.io/badge/Python-3.10%2B-3776ab?logo=python&logoColor=white&labelColor=1f2328">
 <img alt="runtime" src="https://img.shields.io/badge/runtime-uv-de5fe9?logo=uv&logoColor=white&labelColor=1f2328">
@@ -22,6 +22,7 @@ Muse 한국팩. 네이버·카카오·쿠팡·정부24·코레일·캐치테이�
 > The account owner must have access to the live login window. Docs are in Korean.
 
 개인이 만든 비공식 도구입니다. Muse나 각 서비스와 제휴한 것이 아닙니다.
+이 저장소는 [oswarld/muse-korea](https://github.com/oswarld/muse-korea)의 포크입니다.
 
 ## 왜 Muse에서 되나요
 
@@ -57,13 +58,13 @@ Muse, ChatGPT Dots, GrokBot처럼 VM을 주는 에이전트에서는 이 저장�
 진행해 달라고 하면 됩니다.
 
 ```text
-https://github.com/oswarld/muse-korea 진행해 줘.
+https://github.com/kth-divina/muse-korea 진행해 줘.
 ```
 
 에이전트가 [AGENTS.md](AGENTS.md)를 읽고 자기 VM에 설치합니다. 원하는 서비스까지 한 번에 말해도 됩니다.
 
 ```text
-https://github.com/oswarld/muse-korea 를 설치하고 네이버 QR 로그인을 준비해 줘.
+https://github.com/kth-divina/muse-korea 를 설치하고 네이버 QR 로그인을 준비해 줘.
 ```
 
 이 포크에서는 QR 이미지를 채팅에 보내지 않습니다. 계정 소유자가 전용 브라우저 화면을 직접 열어 스캔합니다.
@@ -83,12 +84,12 @@ https://github.com/oswarld/muse-korea 를 설치하고 네이버 QR 로그인을
 셸 스크립트를 내려받아 실행하지 않고 `muse-kr`만 설치합니다. `sudo`를 쓰지 않고 셸 설정 파일도 바꾸지 않습니다.
 
 ```bash
-uv tool install https://github.com/oswarld/muse-korea/archive/refs/heads/main.tar.gz
+uv tool install https://github.com/kth-divina/muse-korea/archive/refs/heads/main.tar.gz
 muse-kr setup
 muse-kr doctor
 ```
 
-- uv가 없으면 첫 줄을 `python3 -m pip install --user https://github.com/oswarld/muse-korea/archive/refs/heads/main.tar.gz`로 바꿉니다. Python 3.10 이상이 필요합니다.
+- uv가 없으면 첫 줄을 `python3 -m pip install --user https://github.com/kth-divina/muse-korea/archive/refs/heads/main.tar.gz`로 바꿉니다. Python 3.10 이상이 필요합니다.
 - `muse-kr setup`은 Chrome이 없을 때 Chromium을 내려받고, 에이전트 스킬 문서를 `~/.agents/skills/muse-korea`에 복사합니다.
 - Linux에서 Xvfb나 한글 글꼴이 빠져 있으면 `muse-kr doctor`가 설치 명령을 알려 줍니다.
 - Windows도 이 방법으로 설치합니다.
@@ -98,7 +99,7 @@ muse-kr doctor
 macOS, Linux, WSL에서는 이 한 줄이면 됩니다.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/oswarld/muse-korea/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/kth-divina/muse-korea/main/install.sh | bash
 ```
 
 Python이 없어도 됩니다. [uv](https://docs.astral.sh/uv/)부터 깔고 `muse-kr`과 에이전트 스킬을 설치합니다.
@@ -108,7 +109,7 @@ Claude Code와 Codex CLI는 기본으로 설치하지 않습니다. 함께 받�
 이미 깔려 있으면 건드리지 않습니다.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/oswarld/muse-korea/main/install.sh | MUSE_KOREA_COMPONENTS=kr,claude,codex bash
+curl -fsSL https://raw.githubusercontent.com/kth-divina/muse-korea/main/install.sh | MUSE_KOREA_COMPONENTS=kr,claude,codex bash
 ```
 
 | 하고 싶은 것 | 방법 |
@@ -333,8 +334,8 @@ VM에서 실행할 때는 다음을 확인합니다.
 - VM에 프록시 환경변수가 있어도 내 컴퓨터의 디버깅 포트는 프록시를 거치지 않고 봅니다.
 - VM이 영어로 맞춰져 있어도 브라우저 언어를 한국어로 띄웁니다. 영어 화면이 오면 QR 버튼을 찾지 못합니다.
 
-사이트 화면이 바뀌면 QR 진입이 깨지기도 합니다. 그럴 때는
-[이슈](https://github.com/oswarld/muse-korea/issues)로 알려 주세요.
+사이트 화면 변경처럼 원본 프로젝트에도 해당하는 문제는
+[원본 저장소 이슈](https://github.com/oswarld/muse-korea/issues)에서 확인할 수 있습니다.
 
 ## 보안과 주의
 
@@ -366,7 +367,7 @@ codex      # Codex CLI. 처음 실행할 때 ChatGPT 계정으로 로그인
 ## 개발
 
 ```bash
-git clone https://github.com/oswarld/muse-korea && cd muse-korea
+git clone https://github.com/kth-divina/muse-korea && cd muse-korea
 uv sync
 uv run pytest -q                           # 네트워크 없이 도는 단위 테스트
 uv run muse-kr login kakao --timeout 15    # 실제 사이트에서 QR이 잡히는지만 확인
